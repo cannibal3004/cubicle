@@ -1066,6 +1066,11 @@ export const copySkillToBot = (botId, skillId) =>
 export const fetchBotSkillFile = (botId, skillId, path) =>
   secretsCall(`/bots/${encodeURIComponent(botId)}/skills/${encodeURIComponent(skillId)}/files/${path.split('/').map(encodeURIComponent).join('/')}`);
 
+// Server folders in a bot's computer (an admin's own bots): { can_edit, roots, mounts, computer_state, restart_needed }.
+export const fetchBotMounts = (botId) => secretsCall(`/bots/${encodeURIComponent(botId)}/mounts`);
+export const saveBotMounts = (botId, mounts) =>
+  secretsCall(`/bots/${encodeURIComponent(botId)}/mounts`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mounts }) });
+
 export async function fetchBotSecrets(botId) {
   return secretsCall(`/bots/${encodeURIComponent(botId)}/secrets`);
 }

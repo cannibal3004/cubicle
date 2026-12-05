@@ -1089,7 +1089,8 @@ def openai_tool_definitions(specs: List[ToolSpec]) -> List[Dict[str, Any]]:
 
 
 def describe_tools(
-    specs: List[ToolSpec], secret_names: Optional[List[str]] = None, *, shared_in_computer: bool = SHARED_IN_COMPUTER, selection_note: str = ""
+    specs: List[ToolSpec], secret_names: Optional[List[str]] = None, *, shared_in_computer: bool = SHARED_IN_COMPUTER, selection_note: str = "",
+    mounts_line: str = "",
 ) -> str:
     """System-prompt paragraph so the model knows what it has and the rules.
 
@@ -1145,6 +1146,9 @@ def describe_tools(
                 "Use them by name ($NAME in the shell, os.environ in Python); never print, echo or write their values anywhere, "
                 "and do not ask the user for them. Their values are redacted from everything you see."
             )
+        if mounts_line:
+            # The server folders an admin gave this bot (services/bot_mounts.describe).
+            lines.append(mounts_line)
     if "share" in groups:
         lines.append(
             "- Sharing files: share_file puts a download card for a file in the chat (source computer for a file in your computer, "

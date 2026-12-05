@@ -196,7 +196,7 @@ class Settings:
     AUTH_COOKIE_SECURE: bool = os.getenv("AUTH_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"}
     COMPUTER_PROVIDER: str = os.getenv("COMPUTER_PROVIDER", "fake").strip().lower()
     COMPUTER_DOCKER_IMAGE: str = os.getenv(
-        "COMPUTER_DOCKER_IMAGE", "cubicle-computer:2.17.0"
+        "COMPUTER_DOCKER_IMAGE", "cubicle-computer:2.18.0"
     ).strip()
     COMPUTER_DOCKER_BINARY: str = os.getenv("COMPUTER_DOCKER_BINARY", "docker").strip()
     COMPUTER_DOCKER_WORKSPACE_ROOT: Path = Path(
@@ -250,6 +250,10 @@ class Settings:
         or _absolute_or_empty(os.getenv("WORKSPACE_DIR", ""))
         or (str(WORKSPACE_ROOT) if COMPUTER_DOCKER_WORKSPACE_MODE == "bind" and not COMPUTER_DOCKER_HOST_WORKSPACE_ROOT else "")
     )
+    # Host folders an admin may give a bot's computer (services/bot_mounts.py), comma-separated
+    # absolute host paths: a bot can be given one of these or a folder inside one, at
+    # /mnt/<name> in its computer, read-only unless the admin ticks writable. Empty: none.
+    COMPUTER_MOUNT_ROOTS: str = os.getenv("COMPUTER_MOUNT_ROOTS", "").strip()
     # Optional host path of an image file to use as the sandbox desktop
     # wallpaper. Resolved by the Docker daemon, so it is a host path even when
     # the API runs in a container.

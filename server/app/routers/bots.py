@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.schemas.contracts import Bot
@@ -17,7 +17,7 @@ from app.services.search import schedule_notes_index
 from app.services.bot_memory import MEMORY_MAX_CHARS, MemoryError, clean_memory, memory_note_message
 from app.services.bot_todo import TODO_MAX_ITEMS, TodoError, clean_todo, get_todo, todo_note_message
 from app.services import conversations, sharing, thinking
-from app.services.identity import acting_for_owner, get_current_actor, get_current_owner
+from app.services.identity import acting_for_owner, get_current_actor, get_current_owner, is_admin
 from app.services.computer_provider import ComputerProviderError, computer_id_for_bot, computer_provider
 from app.services.orchestrator import ensure_orchestrator
 from app.services import procedures as procedure_service
@@ -389,6 +389,62 @@ async def update_bot(bot_id: str, updates: BotUpdate):
     if todo_note is not None:
         current_storage().add_message(todo_note)
     return _as_seen(bots[index])
+
+
+class MountsInput(BaseModel):
+    mounts: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+def _can_edit_mounts(request: Request) -> bool:
+    """Server folders are set by an admin on a bot of their own."""
+    return acting_for_owner() and is_admin(getattr(request.state, "user", None))
+
+
+def _mounts_view(bot: Dict[str, Any], can_edit: bool) -> Dict[str, Any]:
+    from app.services import bot_mounts
+
+    effective = bot_mounts.for_bot(bot) if bot_mounts.owner_is_admin() else []
+    status = computer_provider.describe(bot["id"])
+    running = status.state in ("running", "paused")
+    applied = sorted((m["path"], bool(m["writable"])) for m in (status.mounts or []))
+    wanted = sorted((m.point, m.writable) for m in effective)
+    saved = bot.get("mounts") or []
+    return {
+        "can_edit": can_edit,
+        # What the server allows; only for whoever may hand folders out.
+        "roots": bot_mounts.roots() if can_edit else [],
+        "mounts": [
+            {"name": m.get("name"), "path": f"{bot_mounts.MOUNT_BASE}/{m.get('name')}", "writable": bool(m.get("writable")),
+             "active": any(e.name == m.get("name") for e in effective), **({"host_path": m.get("host_path")} if can_edit else {})}
+            for m in saved if isinstance(m, dict)
+        ],
+        "computer_state": status.state,
+        "restart_needed": running and applied != wanted,
+    }
+
+
+@router.get("/{bot_id}/mounts")
+async def get_mounts(bot_id: str, request: Request):
+    bots = current_storage().get_bots()
+    return _mounts_view(bots[_find(bots, bot_id)], _can_edit_mounts(request))
+
+
+@router.put("/{bot_id}/mounts")
+async def set_mounts(bot_id: str, body: MountsInput, request: Request):
+    from app.services import bot_mounts
+
+    if not _can_edit_mounts(request):
+        raise HTTPException(status_code=403, detail="Only an admin can give their own bot server folders.")
+    try:
+        cleaned = bot_mounts.clean(body.mounts)
+    except bot_mounts.MountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    bots = current_storage().get_bots()
+    index = _find(bots, bot_id)
+    bots[index]["mounts"] = cleaned
+    current_storage().save_bots(bots)
+    logger.info("Server folders of %s set to %s", bot_id, cleaned)
+    return _mounts_view(bots[index], True)
 
 
 @router.post("/{bot_id}/suggestions/draft")

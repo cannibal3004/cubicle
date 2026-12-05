@@ -15,6 +15,7 @@ import {
   FiKey,
   FiClock,
   FiUsers,
+  FiHardDrive,
 } from 'react-icons/fi';
 import ModelPicker from './ModelPicker';
 import { useThinkingLevels } from './ThinkingPicker';
@@ -24,6 +25,7 @@ import SecretsSection from './SecretsSection';
 import SchedulesSection from './SchedulesSection';
 import BotMcpSection from './BotMcpSection';
 import SharingSection from './SharingSection';
+import BotMountsSection from './BotMountsSection';
 import BotMemoriesSection from './BotMemoriesSection';
 import ConfirmDialog from './ConfirmDialog';
 import {
@@ -63,6 +65,7 @@ const SECTIONS = [
   { id: 'notes', label: 'Notes & skills', icon: FiBookOpen, fields: ['memory', 'auto_memory', 'skill_settings', 'procedures'], blurb: 'What the bot keeps between conversations, the skills it has, and the ones it wrote itself.' },
   { id: 'tools', label: 'Tools', icon: FiTool, create: true, fields: ['tool_settings', 'trusted_tools', 'allowed_commands'], blurb: 'Which tools it may use, which run without asking, and MCP servers on its computer.' },
   { id: 'secrets', label: 'Secrets', icon: FiKey, fields: [], blurb: "API keys and tokens for this bot's computer." },
+  { id: 'folders', label: 'Server folders', icon: FiHardDrive, fields: [], blurb: "Folders on the server this bot's computer can reach, at /mnt/<name>." },
   { id: 'schedules', label: 'Schedules', icon: FiClock, fields: [], blurb: 'Prompts that run on their own.' },
   { id: 'sharing', label: 'Sharing', icon: FiUsers, fields: [], blurb: 'Teammates who can use this bot, and what they get.' },
   { id: 'manage', label: 'Archive or delete', icon: FiArchive, fields: [], blurb: 'Hide the bot and keep its history, or delete it for good.' },
@@ -375,7 +378,7 @@ export default function BotSettingsPage({
             );
           })}
           {!isEdit && (
-            <p className="px-3 pt-3 text-[10px] text-zinc-600 leading-relaxed">Notes, secrets, schedules and sharing open once the bot exists.</p>
+            <p className="px-3 pt-3 text-[10px] text-zinc-600 leading-relaxed">Notes, secrets, server folders, schedules and sharing open once the bot exists.</p>
           )}
         </nav>
 
@@ -909,6 +912,15 @@ export default function BotSettingsPage({
                   remove={removeBotSecret}
                   hint="Set as environment variables in this bot's computer, on top of the app-wide secrets. Values are stored encrypted and never shown again; a running computer picks up changes at its next start."
                 />
+              </Card>
+            )}
+
+            {show('folders') && isEdit && (
+              <Card
+                title="Server folders"
+                help="Host folders this bot's computer can reach at /mnt/<name>, chosen from the ones the server allows. Read-only unless made writable. Everything the bot reads goes to its model, so keep secrets (.env files, keys) out of what you give it. Anyone you share the bot with can reach these through it. Saved with the button below."
+              >
+                <BotMountsSection botId={botId} />
               </Card>
             )}
 

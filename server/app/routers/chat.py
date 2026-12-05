@@ -38,7 +38,7 @@ from app.services.mcp_tools import mcp_tool_specs
 from app.services.secrets_service import names_for, redactor_for
 from app.services import attachments as attachment_service
 from app.services import recall, retrieval
-from app.services import auto_memory, demonstrations, file_tracking, procedures, skills, web_search
+from app.services import auto_memory, bot_mounts, demonstrations, file_tracking, procedures, skills, web_search
 from app.services import rewind as rewind_service
 from app.services import tool_names
 from app.services.repetition import RepetitionGuard, TAIL_CHARS as _LOOP_TAIL
@@ -538,6 +538,8 @@ def trusted_for(bot: Optional[Dict[str, Any]], call_name: Optional[str], argumen
     """Whether the bot's current settings let this call run without a card: "trusted", "allowed_command" or False."""
     if not bot or not call_name:
         return False
+    if bot_mounts.write_target(bot, call_name, arguments):
+        return False  # a file-tool write into a server folder always asks
     if call_name in set(tool_names.current_names(bot.get("trusted_tools") or [])) and any(spec.name == call_name for spec in specs):
         return "trusted"
     return command_trusted(bot, call_name, arguments)
@@ -556,7 +558,8 @@ async def recheck_pending(thread_id: str) -> int:
     for entry in entries:
         arguments = dict(getattr(entry["call"], "arguments", {}) or {})
         by = trusted_for(bot, entry.get("call_name"), arguments, entry.get("specs") or [])
-        if not by and approval_gate.mode_for(bot) == "on" and entry.get("gate_mode") != "on":
+        if not by and approval_gate.mode_for(bot) == "on" and entry.get("gate_mode") != "on" \
+                and not bot_mounts.write_target(bot, entry.get("call_name"), arguments):
             # Auto-approval was switched on while the card waited: score it now.
             entry["gate_mode"] = "on"
             try:
@@ -1115,7 +1118,9 @@ async def _turn_setup(thread_id: str, requested_model: Optional[str]) -> Dict[st
             listed_specs, tools_added = tool_specs, []
     tool_definitions = openai_tool_definitions(listed_specs) if listed_specs else None
     # The names of the user's secrets (set in the bot's computer), never the values.
-    tools_prompt = describe_tools(listed_specs, secret_names=names_for(bot_id), selection_note=selection_note)
+    tools_prompt = describe_tools(
+        listed_specs, secret_names=names_for(bot_id), selection_note=selection_note, mounts_line=bot_mounts.describe(bot_mounts.mounts_for(bot_id))
+    )
     # The bot's skills by name and description (the library's and its own); skill_read brings one back.
     listed_skills = skills.prompt_block(current_bot) if any(spec.name == "skill_read" for spec in tool_specs or []) else ""
     if listed_skills:
@@ -1641,8 +1646,10 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                     # since the turn began.
                     bot_now = live_bot(bot_id, current_bot)
                     trusted = trusted_for(bot_now, call_name, arguments, callable_specs)
+                    # A file-tool write into a writable server folder is the user's call alone, not the gate's.
+                    call_gate_mode = "off" if bot_mounts.write_target(bot_now, call_name, arguments) else approval_gate.mode_for(bot_now)
                     outcome = await _perform_action(
-                        turn, thread_id, invocation, call_name=call_name, gate_mode=approval_gate.mode_for(bot_now), user_request=last_user_text,
+                        turn, thread_id, invocation, call_name=call_name, gate_mode=call_gate_mode, user_request=last_user_text,
                         gate_threshold=approval_gate.threshold_for(bot_now), trusted=trusted, specs=callable_specs, bot_id=bot_id,
                     )
 

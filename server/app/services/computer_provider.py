@@ -77,6 +77,8 @@ class ComputerStatus:
     takeover_request: Optional[Dict[str, Any]] = None
     # Ubuntu packages this computer installed; restored at every start.
     packages: List[str] = field(default_factory=list)
+    # The server folders the running container has (services/bot_mounts): [{"path", "writable"}].
+    mounts: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         value = asdict(self)
@@ -673,11 +675,12 @@ def build_computer_provider() -> ComputerProvider:
 
     if settings.COMPUTER_PROVIDER == "docker":
         from app.services.docker_computer_provider import DockerComputerProvider
+        from app.services.bot_mounts import mounts_for
         from app.services.secrets_service import environment_for
 
         # The user's named secrets become environment variables in each
-        # bot's sandbox, read at every start.
-        return DockerComputerProvider(environment=environment_for)
+        # bot's sandbox, and its server folders mounts, read at every start.
+        return DockerComputerProvider(environment=environment_for, mounts=mounts_for)
     return FakeComputerProvider()
 
 

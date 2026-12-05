@@ -101,7 +101,7 @@ services:
       TOOL_ADD_STYLE: ${TOOL_ADD_STYLE:-list}
       # Computer provider: fake (default) or docker (needs the `computer` profile).
       COMPUTER_PROVIDER: ${COMPUTER_PROVIDER:-fake}
-      COMPUTER_DOCKER_IMAGE: ${COMPUTER_DOCKER_IMAGE:-cubicle-computer:2.17.0}
+      COMPUTER_DOCKER_IMAGE: ${COMPUTER_DOCKER_IMAGE:-cubicle-computer:2.18.0}
       COMPUTER_DOCKER_COMMAND_TIMEOUT: ${COMPUTER_DOCKER_COMMAND_TIMEOUT:-60}
       COMPUTER_DOCKER_COMMAND_TIMEOUT_MAX: ${COMPUTER_DOCKER_COMMAND_TIMEOUT_MAX:-600}
       COMPUTER_DOCKER_SCREEN: ${COMPUTER_DOCKER_SCREEN:-1920x1200}
@@ -114,6 +114,8 @@ services:
       # host path is known: WORKSPACE_DIR if it is absolute, or this override.
       WORKSPACE_DIR: ${WORKSPACE_DIR:-}
       COMPUTER_DOCKER_HOST_SHARED_DIR: ${COMPUTER_DOCKER_HOST_SHARED_DIR:-}
+      # Host folders an admin may give a bot (Bot settings → Server folders), comma-separated.
+      COMPUTER_MOUNT_ROOTS: ${COMPUTER_MOUNT_ROOTS:-}
       COMPUTER_DOCKER_WALLPAPER: ${COMPUTER_WALLPAPER:-}
       COMPUTER_DOCKER_TMP_SIZE: ${COMPUTER_DOCKER_TMP_SIZE:-2g}
       COMPUTER_DOCKER_INSTALL_TIMEOUT: ${COMPUTER_DOCKER_INSTALL_TIMEOUT:-600}
@@ -183,7 +185,7 @@ services:
   # as a service. The API starts one container per bot from this image.
   computer-runtime:
     build: ./runtime
-    image: ${COMPUTER_DOCKER_IMAGE:-cubicle-computer:2.17.0}
+    image: ${COMPUTER_DOCKER_IMAGE:-cubicle-computer:2.18.0}
     profiles:
       - computer
     deploy:

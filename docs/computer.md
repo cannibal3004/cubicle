@@ -57,6 +57,32 @@ workspace mode) the picture is read from there, even while the computer is stopp
 computer converts it (computers started before runtime 2.17.0 need a stop and start first). A model
 that cannot see images is told so instead.
 
+## Server folders
+
+An admin can give one of their own bots folders from the server, such as a media library or a
+backup share. A server folder shows up in the bot's computer at `/mnt/<name>`, and its file tools
+and terminal both reach it. Set them in the bot's settings under **Server folders**.
+
+- **What the server allows:** only folders listed in `COMPUTER_MOUNT_ROOTS` in the server's `.env`
+  (comma-separated host paths, such as `/mnt/user/media,/mnt/user/backups`), or a folder inside
+  one. Changing that list takes a shell on the server. `/` is never allowed.
+- **Who sets them:** an admin, on a bot they own. A bot, Cubie, and a teammate on a shared bot
+  can't. A bot shared with others carries its folders: anyone it's shared with can reach them
+  through it, and its **Sharing** section says so.
+- **Read-only by default:** nothing in a read-only folder can be changed from the computer. In a
+  writable one, every `write_file` and `edit_file` asks you first, whatever the bot's trusted tools
+  or auto-approval say. Terminal commands follow the bot's usual approval rules.
+- **When they apply:** Docker adds folders only when a computer starts. After a change the
+  settings page offers to restart a running computer. A folder that no longer fits the allowed
+  list, or a bot whose owner is no longer an admin, gets none at the next start.
+- **What the bot sends on:** everything a bot reads goes to its model. Keep secrets (`.env` files,
+  keys) out of folders you give it, or use a local model.
+
+Files the bot writes in a writable folder belong to user 1001 (the computer's user). Changes made
+there by others are not reported to the bot the way changes in `/workspace` are. A folder that does
+not exist on the server stops the computer from starting, with a message naming it. Needs runtime
+2.18.0 for the file tools; on an older runtime only the terminal reaches the folders.
+
 ## Activity
 
 The **Activity** tab shows the computer's state: whether it is running, who has control, its screen

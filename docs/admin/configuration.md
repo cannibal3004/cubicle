@@ -114,10 +114,11 @@ variable once it is saved there.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `COMPUTER_PROVIDER` | `fake` | `docker` turns bots' computers on (with `COMPOSE_PROFILES=computer`) |
-| `COMPUTER_DOCKER_IMAGE` | `cubicle-computer:2.17.0` | The runtime image |
+| `COMPUTER_DOCKER_IMAGE` | `cubicle-computer:2.18.0` | The runtime image |
 | `COMPUTER_DOCKER_WORKSPACE_MODE` | `volume` in compose | `bind` keeps workspaces in a host directory, `volume` in a Docker volume per computer |
 | `COMPUTER_DOCKER_HOST_WORKSPACE_ROOT` | empty | In bind mode from compose: the host path of the API's `/data/computers` |
 | `COMPUTER_DOCKER_HOST_SHARED_DIR` | `WORKSPACE_DIR` when absolute | Host path of the shared folder mounted at `/shared` |
+| `COMPUTER_MOUNT_ROOTS` | empty | Host folders an admin may give a bot (comma-separated); see [server folders](../computer.md#server-folders) |
 | `COMPUTER_DOCKER_SCREEN` | `1920x1200` | Screen size, set when a computer is created |
 | `COMPUTER_SCREENSHOT_MAX_WIDTH` | `1280` | Screenshots to the model are scaled to this width; `0` sends them whole |
 | `COMPUTER_DOCKER_CPU_LIMIT`, `COMPUTER_DOCKER_MEMORY_LIMIT` | `2.0`, `2g` | Per computer |

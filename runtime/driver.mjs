@@ -144,8 +144,33 @@ function assertHttpUrl(value) {
 // project files, so they stay where the files belong.
 const home = path.resolve(process.env.HOME || '/home/pwuser');
 const shared = process.env.SHARED ? path.resolve(process.env.SHARED) : null;
-const fileRoots = shared ? [workspace, shared, home] : [workspace, home];
+// Server folders an admin gave this bot (CUBICLE_MOUNTS: "/mnt/media:ro,/mnt/drop:rw"). Docker
+// mounts the read-only ones read-only; the file tools say so before the kernel would.
+const serverFolders = String(process.env.CUBICLE_MOUNTS || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean)
+  .map((item) => {
+    const at = item.lastIndexOf(':');
+    return { root: path.resolve(at > 0 ? item.slice(0, at) : item), writable: at > 0 && item.slice(at + 1) === 'rw' };
+  })
+  .filter((folder) => folder.root.startsWith('/mnt/') && folder.root.split('/').length === 3);
+const fileRoots = [workspace, ...(shared ? [shared] : []), home, ...serverFolders.map((folder) => folder.root)];
 const fileRootsText = fileRoots.join(', ').replace(/, ([^,]*)$/, ' or $1');
+
+function isInside(root, target) {
+  const relative = path.relative(root, target);
+  return !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// A write into a read-only server folder is refused with the reason.
+function writablePath(target) {
+  const folder = serverFolders.find((item) => isInside(item.root, target));
+  if (folder && !folder.writable) {
+    throw new Error(`${folder.root} is a read-only server folder: nothing in it can be changed. Write to /workspace instead.`);
+  }
+  return target;
+}
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_WRITE_CHARS = 200000;
 const TERMINAL_COMMAND_MAX = 60000;
@@ -161,10 +186,7 @@ function workspacePath(value) {
     throw new Error('Computer file paths must be absolute and at most 512 characters.');
   }
   const resolved = path.resolve(requested);
-  const inside = fileRoots.some((root) => {
-    const relative = path.relative(root, resolved);
-    return !relative.startsWith('..') && !path.isAbsolute(relative);
-  });
+  const inside = fileRoots.some((root) => isInside(root, resolved));
   if (!inside) {
     throw new Error(`Computer file paths must stay inside ${fileRootsText}.`);
   }
@@ -310,7 +332,7 @@ async function checkScript(target, content) {
 }
 
 async function writeTextFile(requestedPath, content) {
-  const target = workspacePath(requestedPath);
+  const target = writablePath(workspacePath(requestedPath));
   if (typeof content !== 'string') throw new Error('File content must be text.');
   if (content.length > MAX_WRITE_CHARS) throw new Error(`File content must be at most ${MAX_WRITE_CHARS} characters.`);
   const existing = await stat(target).catch(() => null);
@@ -324,6 +346,7 @@ async function editTextFile(requestedPath, oldText, newText) {
   if (typeof oldText !== 'string' || !oldText) throw new Error('old_text is the exact passage to replace and cannot be empty.');
   if (newText == null) newText = '';
   if (typeof newText !== 'string') throw new Error('new_text must be text.');
+  writablePath(workspacePath(requestedPath));
   const current = await readTextFile(requestedPath);
   const count = current.content.split(oldText).length - 1;
   if (count === 0) throw new Error(`The passage to replace is not in ${current.path}. Read the file and copy it exactly.`);
@@ -350,7 +373,7 @@ async function listFiles(requestedPath) {
 // current secrets with every command (`env`) and the names of ones since
 // deleted (`unset`), so a secret added or changed after the computer started
 // works without a restart. The runtime's own variables cannot be replaced.
-const PROTECTED_ENV = new Set(['COMPUTER_TOKEN', 'COMMAND_TIMEOUT_MS', 'COMMAND_TIMEOUT_MAX_MS', 'NAVIGATE_TIMEOUT_MS', 'COMPUTER_ID', 'PORT', 'WORKSPACE', 'SHARED', 'CUBICLE_PACKAGES', 'HOME', 'PATH', 'DISPLAY']);
+const PROTECTED_ENV = new Set(['COMPUTER_TOKEN', 'COMMAND_TIMEOUT_MS', 'COMMAND_TIMEOUT_MAX_MS', 'NAVIGATE_TIMEOUT_MS', 'COMPUTER_ID', 'PORT', 'WORKSPACE', 'SHARED', 'CUBICLE_PACKAGES', 'CUBICLE_MOUNTS', 'HOME', 'PATH', 'DISPLAY']);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 function commandEnv(extra, unset) {

@@ -6,6 +6,7 @@ import {
   addBotMember,
   changeBotMember,
   fetchBotMembers,
+  fetchBotMounts,
   fetchPeople,
   fetchShareSettings,
   removeBotMember,
@@ -173,10 +174,15 @@ export default function SharingSection({ bot, onLeave }) {
     }
   }, [bot.id]);
 
+  // The server folders the bot reaches: whoever has the bot reaches them too.
+  const [folders, setFolders] = useState([]);
   useEffect(() => {
     refresh();
     fetchPeople().then(setPeople).catch(() => setPeople([]));
-  }, [refresh]);
+    fetchBotMounts(bot.id)
+      .then((data) => setFolders((data?.mounts || []).filter((m) => m.active !== false)))
+      .catch(() => setFolders([]));
+  }, [refresh, bot.id]);
 
   const run = async (action, failure) => {
     setBusy(true);
@@ -204,6 +210,13 @@ export default function SharingSection({ bot, onLeave }) {
 
   return (
     <div className="space-y-3">
+      {folders.length > 0 && (
+        <p className="text-[11px] text-amber-200/90 leading-relaxed rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+          This bot&apos;s computer reaches server folders:{' '}
+          {folders.map((m) => `${m.path} (${m.writable ? 'read and write' : 'read-only'})`).join(', ')}. Everyone it is shared with can reach them
+          through it.
+        </p>
+      )}
       <ul className="divide-y divide-[#232328] rounded-xl border border-[#27272a] overflow-hidden">
         <li className="px-3 py-2 bg-[#18181b] flex items-center gap-2 text-xs">
           <span className="text-zinc-100 truncate">{listing.owner.name}</span>
