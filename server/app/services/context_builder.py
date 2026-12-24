@@ -11,7 +11,7 @@ older part into one stored summary and the context starts there.
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import settings
 from app.services.attachments import for_model as attachment_for_model
@@ -325,8 +325,50 @@ def build_history_messages(history: List[Dict[str, Any]], *, replay_tools: bool)
         if not replay_tools or not records:
             messages.append({"role": "assistant", "content": text, "image_url": None})
             continue
-        messages.append({"role": "assistant", "content": "", "tool_calls": _call_entries(records)})
-        messages.extend(_tool_message(record) for record in records)
-        if text.strip():
-            messages.append({"role": "assistant", "content": text, "image_url": None})
+        rounds = turn_rounds(text, records)
+        if rounds is None:
+            # An older turn whose calls do not say where they sit: calls, results, then the text.
+            messages.append({"role": "assistant", "content": "", "tool_calls": _call_entries(records)})
+            messages.extend(_tool_message(record) for record in records)
+            if text.strip():
+                messages.append({"role": "assistant", "content": text, "image_url": None})
+            continue
+        start = 0
+        for at, group in rounds:
+            messages.append({"role": "assistant", "content": text[start:at].strip("\n"), "tool_calls": _call_entries(group)})
+            messages.extend(_tool_message(record) for record in group)
+            start = at
+        rest = text[start:].strip("\n")
+        if rest.strip():
+            messages.append({"role": "assistant", "content": rest, "image_url": None})
     return messages
+
+
+def turn_rounds(text: str, records: List[Dict[str, Any]]) -> Optional[List[Tuple[int, List[Dict[str, Any]]]]]:
+    """A tool-using turn as it happened: each round's calls with where they sit in the text.
+
+    Replaying a turn as all its calls, then all its results, then all its text joined
+    showed the model, in every long turn, a message of "Now I'll do this... now that..."
+    with no calls in it, and deep in a long conversation it copied that: it narrated
+    edits and pushes it never made. Each round is replayed as the model wrote it
+    instead: its text with its calls, then their results, then the next round. That is
+    also what the model was sent during the turn, so the next turn's prompt repeats it.
+
+    Each record carries `at` (how much of the text came before its round) and, since
+    this was written, `round`. Records of one round share both. None when a record has
+    no position or the positions do not fit the text (a turn from before `at`, an
+    edited reply): the turn is replayed the old way.
+    """
+    groups: List[Tuple[Tuple[Any, int], List[Dict[str, Any]]]] = []
+    for record in records:
+        at = record.get("at")
+        if not isinstance(at, int) or isinstance(at, bool) or not 0 <= at <= len(text):
+            return None
+        key = (record.get("round"), at)
+        if groups and groups[-1][0] == key:
+            groups[-1][1].append(record)
+            continue
+        if groups and at < groups[-1][0][1]:
+            return None
+        groups.append((key, [record]))
+    return [(key[1], group) for key, group in groups]

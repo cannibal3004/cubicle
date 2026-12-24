@@ -1559,7 +1559,7 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                     # Budget spent: answer the pending calls without running
                     # them, then ask for a text-only reply.
                     for call in pending_calls:
-                        tool_records.append({"id": call["id"], "name": call["name"], "status": "skipped", "at": calls_at,
+                        tool_records.append({"id": call["id"], "name": call["name"], "status": "skipped", "at": calls_at, "round": rounds,
                                              "raw_arguments": call.get("arguments") or "{}",
                                              "error": "Tool budget for this turn was used up."})
                         turn.emit({"type": "tool.failed", "tool": call["name"], "callName": call["name"],
@@ -1585,7 +1585,7 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                     same_key = (call_name, json.dumps(parse_arguments_quietly(call.get("arguments")), sort_keys=True))
                     if same_key in ran_this_round:
                         note = f"Not run: the same call as {ran_this_round[same_key]} earlier in this round, which ran once; see its result."
-                        tool_records.append({"id": call_id, "name": call_name, "status": "skipped", "at": calls_at, "raw_arguments": safe_arguments(call.get("arguments")), "error": note})
+                        tool_records.append({"id": call_id, "name": call_name, "status": "skipped", "at": calls_at, "round": rounds, "raw_arguments": safe_arguments(call.get("arguments")), "error": note})
                         turn.emit({"type": "tool.failed", "tool": call_name, "callName": call_name, "error": note})
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": _tool_result_text({"status": "skipped", "error": note})})
                         continue
@@ -1595,6 +1595,7 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                         "name": call_name,
                         "status": "running",
                         "at": calls_at,
+                        "round": rounds,  # which round of the turn: the replay keeps the rounds apart
                         # The model's own argument text, replayed verbatim in later turns
                         # (a malformed one is quoted inside a JSON object instead).
                         "raw_arguments": safe_arguments(call.get("arguments")),

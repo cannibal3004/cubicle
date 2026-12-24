@@ -74,6 +74,40 @@ class TurnContextTests(chat_harness.ChatStreamRouteTests):
         # Each message was looked up once.
         self.assertEqual(sorted(q for kind, q in calls if kind == "recalled"), ["first question", "second question"])
 
+    def test_a_tool_turn_is_replayed_next_turn_as_it_was_sent(self):
+        bot = self.storage.get_bots()[0]["id"]
+        self.storage.delete_messages(bot)
+        self.storage.add_message({"id": "u1", "thread_id": bot, "bot_id": bot, "sender": "user", "text": "look around", "created_at": "2026-10-26T10:00:00"})
+        gateway, _ = self._gateway("allow")
+        first = {}
+        rounds = [
+            [{"type": "content.delta", "delta": "Let me look."},
+             {"type": "tool_calls", "calls": [{"id": "call_1", "name": "shared_folder_list", "arguments": "{}"}]},
+             {"type": "turn.completed", "ok": True}],
+            [{"type": "tool_calls", "calls": [{"id": "call_2", "name": "shared_folder_read", "arguments": "{\"path\": \"hello.txt\"}"}]},
+             {"type": "turn.completed", "ok": True}],
+            [{"type": "content.delta", "delta": "Now once more."},
+             {"type": "tool_calls", "calls": [{"id": "call_3", "name": "shared_folder_list", "arguments": "{\"path\": \".\"}"}]},
+             {"type": "turn.completed", "ok": True}],
+            [{"type": "content.delta", "delta": "Done: hello.txt says hello."}, {"type": "turn.completed", "ok": True}],
+        ]
+        self._run_turn(bot, stream=_scripted_stream(first, rounds), gateway=gateway)
+        self.storage.add_message({"id": "u2", "thread_id": bot, "bot_id": bot, "sender": "user", "text": "thanks", "created_at": "2026-10-26T10:05:00"})
+        second = {}
+        self._run_turn(bot, stream=_scripted_stream(second, [[{"type": "content.delta", "delta": "Welcome."}, {"type": "turn.completed", "ok": True}]]), gateway=gateway)
+
+        last_round = first["rounds"][-1]["messages"]
+        sent = second["rounds"][0]["messages"]
+
+        def shape(messages):
+            return [(m["role"], m.get("content"), [c["id"] for c in m.get("tool_calls") or []]) for m in messages]
+
+        # Everything the turn's last round was sent comes back in the same order, then the answer.
+        self.assertEqual(shape(sent[: len(last_round)]), shape(last_round))
+        self.assertEqual((sent[len(last_round)]["role"], sent[len(last_round)]["content"]), ("assistant", "Done: hello.txt says hello."))
+        self.assertEqual([m.get("content") for m in sent if m["role"] == "assistant"],
+                         ["Let me look.", "", "Now once more.", "Done: hello.txt says hello."])
+
     def test_running_the_turn_again_reuses_what_was_looked_up(self):
         bot = self.storage.get_bots()[0]["id"]
         self.storage.delete_messages(bot)

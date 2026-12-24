@@ -93,6 +93,44 @@ class ContextBuilderTests(unittest.TestCase):
         after = build_history_messages(history, replay_tools=True)
         self.assertEqual(after[: len(before)], before)
 
+    def test_a_turn_is_replayed_round_by_round_as_it_happened(self):
+        text = "Let me look.\n\nNow fix it.\n\nDone."
+        calls = [
+            {"id": "c1", "name": "read_file", "status": "completed", "result": "A", "at": 0, "round": 1},
+            {"id": "c2", "name": "read_file", "status": "completed", "result": "B", "at": 12, "round": 2},
+            # A round that wrote nothing before its calls sits where the last one did.
+            {"id": "c3", "name": "write_file", "status": "completed", "result": "C", "at": 12, "round": 3},
+            {"id": "c4", "name": "write_file", "status": "completed", "result": "D", "at": 12, "round": 3},
+            {"id": "c5", "name": "computer_terminal_execute", "status": "completed", "result": "E", "at": 25, "round": 4},
+        ]
+        messages = build_history_messages([_user("go"), _bot(text, calls)], replay_tools=True)
+        shape = [(m["role"], m.get("content"), [c["id"] for c in m.get("tool_calls") or []]) for m in messages]
+        self.assertEqual(shape, [
+            ("user", "go", []),
+            ("assistant", "", ["c1"]), ("tool", "A", []),
+            ("assistant", "Let me look.", ["c2"]), ("tool", "B", []),
+            ("assistant", "", ["c3", "c4"]), ("tool", "C", []), ("tool", "D", []),
+            ("assistant", "Now fix it.", ["c5"]), ("tool", "E", []),
+            ("assistant", "Done.", []),
+        ])
+
+    def test_records_from_before_rounds_were_kept_group_by_position(self):
+        calls = [{"id": "c1", "name": "t", "status": "completed", "result": "A", "at": 0},
+                 {"id": "c2", "name": "t", "status": "completed", "result": "B", "at": 0},
+                 {"id": "c3", "name": "t", "status": "completed", "result": "C", "at": 5}]
+        messages = build_history_messages([_user("go"), _bot("Next.\n\nEnd.", calls)], replay_tools=True)
+        self.assertEqual([(m["role"], m.get("content")) for m in messages],
+                         [("user", "go"), ("assistant", ""), ("tool", "A"), ("tool", "B"), ("assistant", "Next."), ("tool", "C"), ("assistant", "End.")])
+
+    def test_positions_that_do_not_fit_the_text_fall_back_to_the_old_replay(self):
+        for bad in ([{"at": 50}], [{"at": 4}, {"at": 2}], [{"at": "3"}], [{}, {"at": 1}]):
+            calls = [{"id": f"c{i}", "name": "t", "status": "completed", "result": "R", "round": i, **extra} for i, extra in enumerate(bad)]
+            with self.subTest(bad=bad):
+                messages = build_history_messages([_user("go"), _bot("Short.", calls)], replay_tools=True)
+                self.assertEqual(messages[1]["content"], "")
+                self.assertEqual(len(messages[1]["tool_calls"]), len(calls))
+                self.assertEqual(messages[-1]["content"], "Short.")
+
     def test_without_tool_replay_only_texts_are_used(self):
         history = [_user("hi"), _bot("Found A.", [{"id": "c1", "name": "t", "status": "completed", "result": "big"}])]
         messages = build_history_messages(history, replay_tools=False)
