@@ -368,6 +368,11 @@ export default function ChatWindow({ bot, threadId: threadIdProp, conversation, 
           return;
         }
         flushDeltas();
+        if (event.type === 'content.replace') {
+          // The server took tool-call text out of the reply: show what it stored.
+          updateMessages((prev) => prev.map((msg) => (msg.id === event.botMsgId ? { ...msg, text: event.text || '' } : msg)));
+          return;
+        }
         if (event.type === 'turn.started') {
           streamingMsgId = event.botMsgId;
           updateMessages((prev) =>

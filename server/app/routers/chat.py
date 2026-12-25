@@ -69,7 +69,7 @@ router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 MAX_TOOL_RESULT_CHARS = 20_000
 
 # Why a turn's tools were withdrawn, as told to the model with its last call,
-# and the note shown when even that call produced no text.
+# and the note that ends the reply so the user can see why it stopped.
 _STOP_PROMPTS = {
     "rounds": "The tool budget for this turn is used up.",
     "context": "The context window is nearly full and the older history has already been compacted as far as it can be.",
@@ -84,7 +84,7 @@ _CUT_HINT = (
     "putting them in one command."
 )
 _STOP_NOTES = {
-    "rounds": "[Stopped after {rounds} tool rounds without a final answer.]",
+    "rounds": "[Stopped after {rounds} tool rounds: the tool budget for this turn ran out.]",
     "context": "[Stopped: the context window is full and could not be compacted further.]",
     "stalled": "[Stopped: the last tool rounds only repeated earlier calls with the same results.]",
     "cancelled": "[Stopped by you.]",
@@ -1465,6 +1465,7 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                 # thinking only up to where they began. In the answer (a call the model
                 # server did not parse): take them out of the text and run them.
                 stray_unreadable = False
+                text_replaced = False  # call blocks were taken out of text the chat has already shown
                 if call_watch is not None and not pending_calls and looped is None and (stray_cut or call_watch.holds_calls()):
                     if stray_cut:
                         closer = getattr(round_stream, "aclose", None)
@@ -1486,6 +1487,15 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                         pending_calls = _resolve_calls(found, tool_specs, callable_specs, written_as_text="answer")
                         stray_runs += len(found)
                         turn.emit({"type": "turn.stray_calls", "botMsgId": bot_msg_id, "where": "answer", "count": len(found)})
+                        text_replaced = True
+                elif final_answer_only and looped is None and stray_calls.OPEN in round_text:
+                    # Told not to call tools, it wrote a call anyway. Nothing can run it now,
+                    # so keep it out of the reply (an unfinished one too); the stop note says why.
+                    round_text = stray_calls.without_blocks(round_text)
+                    if stray_calls.OPEN in round_text:
+                        round_text = round_text[: round_text.index(stray_calls.OPEN)].rstrip()
+                    turn.emit({"type": "turn.stray_calls", "botMsgId": bot_msg_id, "where": "answer", "count": 0, "dropped": True})
+                    text_replaced = True
                 if stray_unreadable and stray_nudges < _STRAY_NUDGES_MAX:
                     # A call it meant to make but wrote unreadably: say so, rather than let it guess.
                     stray_nudges += 1
@@ -1525,6 +1535,11 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
 
                 if round_text.strip():
                     text_pieces.append(round_text)
+                if text_replaced and not final_answer_only:
+                    # The chat shows the text without the block(s), as a reload would;
+                    # the next round's text then follows after a blank line.
+                    shown = _reply_text(text_pieces)
+                    turn.emit({"type": "content.replace", "botMsgId": bot_msg_id, "text": f"{shown}\n\n" if shown else ""})
                 # Where this round's calls sit in the reply: after the text so
                 # far. The chat draws them there instead of above the reply.
                 calls_at = len(_reply_text(text_pieces))
@@ -1535,10 +1550,14 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                     turn.emit({"type": "content.delta", "botMsgId": bot_msg_id, "delta": f"\n\n{_CUT_NOTE}"})
 
                 if final_answer_only:
-                    if not round_text.strip():
-                        note = _STOP_NOTES[stop_reason].format(rounds=max_rounds)
-                        text_pieces.append(note)
-                        turn.emit({"type": "content.delta", "botMsgId": bot_msg_id, "delta": note})
+                    # Always say why the tools stopped, even after an answer: otherwise a
+                    # reply that ends mid-plan looks like the bot simply gave up.
+                    note = _STOP_NOTES[stop_reason].format(rounds=max_rounds)
+                    text_pieces.append(note)
+                    if text_replaced:
+                        turn.emit({"type": "content.replace", "botMsgId": bot_msg_id, "text": _reply_text(text_pieces)})
+                    else:
+                        turn.emit({"type": "content.delta", "botMsgId": bot_msg_id, "delta": f"\n\n{note}" if round_text.strip() else note})
                     break
                 if not pending_calls or not round_ok:
                     break
