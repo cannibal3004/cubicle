@@ -361,15 +361,15 @@ async def run_helper(
                     text = text[: text.index(stray_calls.OPEN)].rstrip()
             answer = text.strip()
             break
-        messages.append({
-            "role": "assistant",
-            "content": text,
-            "tool_calls": [{"id": c.get("id") or f"h{len(steps)}", "name": c.get("name"), "arguments": c.get("arguments") or "{}"} for c in calls],
-        })
+        entries = [
+            {"id": c.get("id") or f"h{rounds}_{i}", "name": c.get("name"), "arguments": c.get("arguments") or "{}"}
+            for i, c in enumerate(calls)
+        ]
+        messages.append({"role": "assistant", "content": text, "tool_calls": entries})
         progress = False
         images: List[Dict[str, Any]] = []
-        for index, call in enumerate(calls):
-            call_id = messages[-1]["tool_calls"][index]["id"]
+        for call, entry in zip(calls, entries):
+            call_id = entry["id"]
             name = str(call.get("name") or "")
             raw = call.get("arguments") or "{}"
             outcome = await _one_call(name, raw, allowed, execute)

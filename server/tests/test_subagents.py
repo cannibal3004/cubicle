@@ -163,6 +163,25 @@ class RunHelperTests(unittest.TestCase):
         self.assertEqual((report["status"], report["answer"], report["calls"]), ("stopped", "Read three files.", 3))
         self.assertEqual(len(seen), 4)
 
+    def test_several_calls_in_one_round_each_get_their_result(self):
+        async def execute(name, arguments):
+            return {"status": "completed", "summary": name, "text": json.dumps({"read": arguments["path"]})}
+
+        both = {"type": "tool_calls", "calls": [
+            {"id": "a", "name": "read_file", "arguments": json.dumps({"path": "one.txt"})},
+            {"id": "b", "name": "read_file", "arguments": json.dumps({"path": "two.txt"})},
+            {"name": "read_file", "arguments": json.dumps({"path": "three.txt"})},  # no id from the server
+        ]}
+        answer = [{"type": "content.delta", "delta": "Read all three."}, {"type": "turn.completed", "ok": True}]
+        report, seen, steps = self._run([[both, {"type": "turn.completed", "ok": True}], answer], execute)
+
+        self.assertEqual((report["status"], report["answer"], report["calls"]), ("completed", "Read all three.", 3))
+        sent = seen[1]["messages"]
+        ids = [entry["id"] for entry in sent[1]["tool_calls"]]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual([(m["tool_call_id"], json.loads(m["content"])["read"]) for m in sent[2:5]],
+                         list(zip(ids, ["one.txt", "two.txt", "three.txt"])))
+
     def test_a_failed_model_request_is_reported(self):
         async def execute(name, arguments):  # pragma: no cover - never reached
             raise AssertionError
