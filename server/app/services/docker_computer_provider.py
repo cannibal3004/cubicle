@@ -138,6 +138,7 @@ class DockerComputerProvider:
         tmp_size: Optional[str] = None,
         install_timeout: Optional[float] = None,
         environment: Optional[Callable[[str], Dict[str, str]]] = None,
+        mounts: Optional[Callable[[str], list]] = None,
         docker_command: Optional[DockerCommand] = None,
     ):
         self.docker_binary = docker_binary or settings.COMPUTER_DOCKER_BINARY
@@ -156,6 +157,8 @@ class DockerComputerProvider:
         # Extra environment for a bot's container (the user's secrets), looked
         # up by bot id at every launch so changes apply at the next start.
         self._environment = environment
+        # The server folders an admin gave the bot (services/bot_mounts), also read at every launch.
+        self._mounts = mounts
         self.runtime_port = runtime_port or settings.COMPUTER_DOCKER_RUNTIME_PORT
         self.seccomp_profile = (seccomp_profile or settings.COMPUTER_DOCKER_SECCOMP_PROFILE).expanduser().resolve()
         self.network = (network if network is not None else settings.COMPUTER_DOCKER_NETWORK).strip()
@@ -363,8 +366,16 @@ class DockerComputerProvider:
         # Mounted over the image's generated default; start.sh applies it.
         return ["--mount", f"type=bind,src={self.wallpaper},dst=/opt/cubicle-computer/wallpaper,readonly"]
 
+    def _mount_args(self, record: _RuntimeRecord) -> list:
+        """The bot's server folders at /mnt/<name>, as they are now; noted on the status."""
+        from app.services import bot_mounts
+
+        mounts = list(self._mounts(record.status.bot_id)) if self._mounts is not None else []
+        record.status.mounts = bot_mounts.status_entries(mounts)
+        return bot_mounts.docker_args(mounts)
+
     # Names the runtime sets itself; a secret may not replace them.
-    _OWN_ENV = frozenset({"COMPUTER_TOKEN", "COMMAND_TIMEOUT_MS", "COMMAND_TIMEOUT_MAX_MS", "NAVIGATE_TIMEOUT_MS", "COMPUTER_ID", "PORT", "WORKSPACE", "SHARED", "CUBICLE_PACKAGES", "HOME", "PATH", "DISPLAY"})
+    _OWN_ENV = frozenset({"COMPUTER_TOKEN", "COMMAND_TIMEOUT_MS", "COMMAND_TIMEOUT_MAX_MS", "NAVIGATE_TIMEOUT_MS", "COMPUTER_ID", "PORT", "WORKSPACE", "SHARED", "CUBICLE_PACKAGES", "CUBICLE_MOUNTS", "HOME", "PATH", "DISPLAY"})
 
     def _secrets_now(self, record: _RuntimeRecord) -> Dict[str, str]:
         if self._environment is None:
@@ -440,6 +451,7 @@ class DockerComputerProvider:
             self._workspace_mount(record),
             *self._state_mounts(record),
             *self._shared_args(),
+            *self._mount_args(record),
             *self._wallpaper_args(),
             "--cpus",
             self.cpu_limit,
@@ -480,7 +492,16 @@ class DockerComputerProvider:
         if self.seccomp_profile.is_file():
             args[-1:-1] = ["--security-opt", f"seccomp={self.seccomp_profile}"]
 
-        output = await self._docker(args, timeout=self.start_timeout)
+        try:
+            output = await self._docker(args, timeout=self.start_timeout)
+        except ComputerProviderError as exc:
+            missing = re.search(r"bind source path does not exist: (\S+)", str(exc))
+            if missing and missing.group(1).rstrip(".") not in {self.shared_dir, self.wallpaper}:
+                raise ComputerProviderError(
+                    f"The server folder {missing.group(1).rstrip('.')} given to this bot does not exist on the server. "
+                    "Create it, or change or remove it in the bot's settings (Server folders), then start the computer again."
+                ) from exc
+            raise
         container_id = output.splitlines()[-1].strip() if output else ""
         if not container_id:
             raise ComputerProviderError("Docker did not return a computer container id.")
@@ -619,6 +640,9 @@ class DockerComputerProvider:
         record = self._runtimes[computer_id]
         record.token = token
         record.container_id = container_id
+        from app.services import bot_mounts
+
+        status.mounts = bot_mounts.parse_env(env.get("CUBICLE_MOUNTS", ""))
         try:
             port = int(env.get("PORT") or self.runtime_port)
         except ValueError:
@@ -665,6 +689,7 @@ class DockerComputerProvider:
         record.port = None
         record.status.state = "stopped"
         record.status.health = "unknown"
+        record.status.mounts = []
 
 
     async def create(self, bot_id: str) -> ComputerStatus:
@@ -716,6 +741,7 @@ class DockerComputerProvider:
             status.state = "stopped"
             status.health = "unknown"
             status.frame_id = None
+            status.mounts = []
             return self._touch(status, "stop")
 
     async def pause(self, computer_id: str) -> ComputerStatus:

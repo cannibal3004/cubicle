@@ -343,6 +343,8 @@ _LIMITED = (
     ("DELETE", re.compile(r"^/api/v1/bots/[^/]+$"), (OWNER,)),
     ("POST", re.compile(r"^/api/v1/computers/[^/]+/reset$"), (OWNER, ADMIN)),
     ("DELETE", re.compile(r"^/api/v1/bots/[^/]+/secrets/[^/]+$"), (OWNER, ADMIN)),
+    # Server folders: the owner, and only an app admin at that (routers/bots.py checks the rest).
+    ("PUT", re.compile(r"^/api/v1/bots/[^/]+/mounts$"), (OWNER,)),
 )
 
 
