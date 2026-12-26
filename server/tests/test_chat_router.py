@@ -426,7 +426,10 @@ class ChatStreamRouteTests(unittest.TestCase):
         self.assertIn("context window is nearly full", recorder["rounds"][1]["system_prompt"])
         # The last round's tool result was still fed back before the answer.
         self.assertEqual(recorder["rounds"][1]["messages"][-1]["tool_call_id"], "c1")
-        self.assertEqual("".join(e.get("delta", "") for e in events if e["type"] == "content.delta").strip(), "Here is what I have.")
+        self.assertEqual(
+            "".join(e.get("delta", "") for e in events if e["type"] == "content.delta").strip(),
+            "Here is what I have.\n\n[Stopped: the context window is full and could not be compacted further.]",
+        )
 
     def test_unfinished_todo_items_are_named_when_tools_are_withdrawn(self):
         bots = self.storage.get_bots()
@@ -657,8 +660,52 @@ class ChatStreamRouteTests(unittest.TestCase):
 
         self.assertEqual(len(recorder["rounds"]), 2)
         text = "".join(e.get("delta", "") for e in events if e["type"] == "content.delta")
-        self.assertEqual(text, "Here is what I found so far.")
-        self.assertNotIn("Stopped after", text)
+        # The answer, then why the tools stopped: a reply ending mid-plan would otherwise look like giving up.
+        note = "[Stopped after 1 tool rounds: the tool budget for this turn ran out.]"
+        self.assertEqual(text, f"Here is what I found so far.\n\n{note}")
+        self.assertEqual(self.storage.get_messages(bot["id"])[-1]["text"], f"Here is what I found so far.\n\n{note}")
+
+    def test_a_call_written_in_the_final_round_is_dropped_from_the_reply(self):
+        bot = self.storage.get_bots()[0]
+        self.storage.add_message(
+            {"id": "m1", "thread_id": bot["id"], "bot_id": bot["id"], "sender": "user", "text": "loop"}
+        )
+        gateway, _ = self._gateway("allow")
+        recorder = {}
+        same_call = [
+            {"type": "tool_calls", "calls": [{"id": "c", "name": "shared_folder_list", "arguments": "{\"path\": \".\"}"}]},
+            {"type": "turn.completed", "ok": True},
+        ]
+        # Told not to call tools, the model writes the call again as text (two blocks, the last unfinished).
+        block = "<tool_call>\n<function=shared_folder_list>\n<parameter=path>\n.\n</parameter>\n</function>\n</tool_call>"
+        final_round = [
+            {"type": "content.delta", "delta": "The listing is in. Let me look once more:\n\n"},
+            {"type": "content.delta", "delta": f"{block}\n\n<tool_call>\n<function=shared_folder_list>"},
+            {"type": "turn.completed", "ok": True},
+        ]
+        patches = [
+            mock.patch.object(chat_router.settings, "LLM_MAX_TOOL_ROUNDS", 50),
+            mock.patch.object(chat_router.settings, "LLM_STALLED_ROUNDS", 2),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            _, events = self._run_turn(
+                bot["id"], stream=_scripted_stream(recorder, [same_call, same_call, same_call, final_round]), gateway=gateway
+            )
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
+        self.assertIsNone(recorder["rounds"][3]["tools"])
+        self.assertEqual([e["type"] for e in events].count("tool.started"), 3)  # nothing ran from the text
+        expected = "The listing is in. Let me look once more:\n\n[Stopped: the last tool rounds only repeated earlier calls with the same results.]"
+        saved = self.storage.get_messages(bot["id"])[-1]
+        self.assertEqual(saved["text"], expected)
+        self.assertNotIn("<function=", json.dumps(saved["raw_payload"]))
+        # The chat had already shown the block: it is told to show the stored text instead.
+        replaced = [e for e in events if e["type"] == "content.replace"]
+        self.assertEqual([e["text"] for e in replaced], [expected])
 
     def test_muapi_provider_gets_no_tools(self):
         bot = self.storage.get_bots()[0]
