@@ -428,6 +428,26 @@ function StepResult({ call }) {
   );
 }
 
+// A helper's (subagent_run) own calls: what it looked at on the bot's behalf.
+function HelperSteps({ steps }) {
+  if (!steps?.length) return null;
+  return (
+    <DetailSection label={`Helper's steps (${steps.length})`}>
+      <div className="space-y-0.5">
+        {steps.map((step, index) =>
+          step ? (
+            <div key={index} className="flex items-baseline gap-2 min-w-0 text-[10.5px] leading-5">
+              <span className="flex-shrink-0 text-zinc-300">{step.name}</span>
+              {step.summary && step.summary !== step.name && <span className="min-w-0 truncate text-zinc-500">{stepSummary(step.summary)}</span>}
+              <span className={`flex-shrink-0 ml-auto ${TOOL_STATUS_STYLES[step.status] || 'text-zinc-500'}`}>{step.status}</span>
+            </div>
+          ) : null
+        )}
+      </div>
+    </DetailSection>
+  );
+}
+
 // A small card on hovering a step: the whole description, how it went, how it was allowed.
 // Positioned against the window, so the reply's edges cannot cut it off.
 function StepHoverCard({ call, anchor }) {
@@ -492,6 +512,11 @@ function ToolStep({ call }) {
         {call.written_as_text && (
           <span className="flex-shrink-0 text-amber-300/80">from its {call.written_as_text === 'thinking' ? 'thinking' : 'text'}</span>
         )}
+        {call.steps?.length > 0 && (
+          <span className="flex-shrink-0 text-zinc-600">
+            {call.steps.length} step{call.steps.length === 1 ? '' : 's'}
+          </span>
+        )}
         <span className={`flex-shrink-0 ml-auto ${TOOL_STATUS_STYLES[call.status] || 'text-zinc-500'}`}>{call.status}</span>
         {call.gate?.outcome === 'auto_approved' && <FiZap className="flex-shrink-0 text-[10px] text-emerald-400" aria-label="auto-approved" />}
         {call.trusted && <FiShield className="flex-shrink-0 text-[10px] text-emerald-400" aria-label="trusted" />}
@@ -507,6 +532,7 @@ function ToolStep({ call }) {
             </DetailSection>
           )}
           <StepResult call={call} />
+          <HelperSteps steps={call.steps} />
           {(how || Number.isFinite(call.ran_ms) || call.called_as || call.written_as_text) && (
             <p className="pt-2 border-t border-[#1f1f24] font-sans text-[10px] text-zinc-500 leading-relaxed">
               {[

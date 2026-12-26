@@ -43,6 +43,7 @@ from app.services import rewind as rewind_service
 from app.services import tool_names
 from app.services.repetition import RepetitionGuard, TAIL_CHARS as _LOOP_TAIL
 from app.services import stray_calls
+from app.services import subagents
 from app.services import tool_selection
 from app.services.tool_selection import select_tools_kept
 from app.services import orchestrator as _orchestrator  # noqa: F401 - registers bots.* actions
@@ -340,6 +341,7 @@ async def _perform_action(
     trusted: Union[bool, str] = False,
     specs: Optional[List[Any]] = None,
     bot_id: Optional[str] = None,
+    shares_computer: bool = False,
 ) -> Dict[str, Any]:
     """Run one governed action through the gateway, emitting events on the turn.
 
@@ -348,6 +350,7 @@ async def _perform_action(
     effective auto-approval mode; `user_request` is the user's latest message,
     which the gate shows the decision model next to the proposed action.
     `trusted` means the user trusts this tool for this bot: no card, no gate.
+    `shares_computer`: a helper's read-only command, which need not take turns on the computer.
     """
     bot_id = bot_id or conversations.bot_id_of(thread_id) or thread_id
     try:
@@ -451,7 +454,7 @@ async def _perform_action(
     # How long the action itself ran (not the wait for approval or for the computer), for the chat.
     ran_from = time.monotonic()
     try:
-        if computer_turns.takes_turns(action_name):
+        if computer_turns.takes_turns(action_name) and not shares_computer:
             # The bot's other conversations share this computer: changes to it take turns.
             async with computer_turns.computer_turn(bot_id, thread_id, _computer_label(action_request), on_wait=waiting):
                 ran_from = time.monotonic()
@@ -486,6 +489,26 @@ async def _perform_action(
     error = redact(action_result.error or "The action failed.")
     turn.emit({"type": "tool.failed", **base, "error": error, "ranMs": ran_ms})
     return {"status": "failed", "error": f"Action failed ({action_name}): {error}", "request": action_request, "gate": verdict, "ran_ms": ran_ms}
+
+
+class _HelperEvents:
+    """The turn as a helper's tool calls see it (services/subagents).
+
+    Their tool.* events stay out of the chat: the helper's own step events
+    report them inside its subagent_run step. Anything else (an approval
+    card, should one ever open) goes to the turn as usual.
+    """
+
+    def __init__(self, turn: Turn):
+        self._turn = turn
+
+    def emit(self, event: Dict[str, Any]) -> None:
+        if str(event.get("type") or "").startswith("tool."):
+            return
+        self._turn.emit(event)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._turn, name)
 
 
 def _computer_label(action_request: Any) -> str:
@@ -1063,6 +1086,7 @@ async def _turn_setup(thread_id: str, requested_model: Optional[str]) -> Dict[st
             # Only in the owner's own conversations: a teammate's neither feed nor read it.
             auto_memory=acting_for_owner() and (auto_memory.enabled_for(bot_id) or bool(auto_memory.list_memories(bot_id))),
             web=web_search.provider_now(),
+            subagents=settings.SUBAGENTS_ENABLED,
         )
         # The bot's own tool choices, over the apps that are off by default.
         tool_specs = filter_tools(
@@ -1230,6 +1254,104 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                 **({"first_cached_tokens": usage_first_cached} if usage_first_cached is not None else {}),
             }
         tool_context = ""
+        # Helpers (subagent_run) started this turn, against SUBAGENT_MAX_PER_TURN.
+        helpers_started = 0
+
+        async def run_helpers(calls: List[Dict[str, Any]], calls_at: int, round_number: int) -> Dict[str, Dict[str, Any]]:
+            """Run a round's subagent_run calls side by side: call id -> its record and tool message."""
+            nonlocal helpers_started
+            child_specs = subagents.child_specs(callable_specs)
+            child_prompt = subagents.child_system_prompt(str((current_bot or {}).get("name") or ""), child_specs)
+            images_ok = _model_accepts_images(selected_model, llm_config)
+            config_now = llm_config
+            gate = asyncio.Semaphore(settings.SUBAGENT_MAX_PARALLEL)
+
+            async def execute(call_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+                # Same gateway, redaction and trimming as the bot's own calls; a helper's terminal
+                # command has passed the read-only check, so it needs no card and no turn on the computer.
+                invocation = build_invocation(call_name, arguments, bot_id, specs=callable_specs, thread_id=thread_id)
+                summary = getattr(invocation, "summary", None) or getattr(invocation, "preview", call_name)
+                command = call_name == "computer_terminal_execute"
+                trusted = "read_only_helper" if command else trusted_for(live_bot(bot_id, current_bot), call_name, arguments, callable_specs)
+                outcome = await _perform_action(
+                    _HelperEvents(turn), thread_id, invocation, call_name=call_name, gate_mode="off", user_request=last_user_text,
+                    trusted=trusted, specs=callable_specs, bot_id=bot_id, shares_computer=command,
+                )
+                status = outcome.get("status", "failed")
+                if status != "completed":
+                    return {"status": status, "summary": summary, "text": _tool_result_text({"status": status, "error": outcome.get("error")})}
+                result = outcome.get("result") or {}
+                payload = _compact_result(result)
+                image = _screenshot_message(result)
+                if image is not None:
+                    payload["image"] = "attached as the next message" if images_ok else "omitted: the selected model does not accept images"
+                return {"status": "completed", "summary": summary, "text": _tool_result_text(payload), "image": image if images_ok else None}
+
+            def refused(call: Dict[str, Any], error: str) -> Dict[str, Any]:
+                turn.emit({"type": "tool.failed", "tool": subagents.TOOL_NAME, "callName": subagents.TOOL_NAME, "requestId": call["id"], "error": error})
+                return {
+                    "record": {"id": call["id"], "name": subagents.TOOL_NAME, "status": "failed", "at": calls_at, "round": round_number,
+                               "raw_arguments": safe_arguments(call.get("arguments")), "requestId": call["id"], "error": error},
+                    "message": {"role": "tool", "tool_call_id": call["id"], "content": _tool_result_text({"error": error})},
+                }
+
+            async def one(call: Dict[str, Any]) -> Dict[str, Any]:
+                nonlocal helpers_started
+                call_id = call["id"]
+                try:
+                    arguments = parse_arguments(call.get("arguments"))
+                except ToolCallError as exc:
+                    return refused(call, str(exc))
+                task = str(arguments.get("task") or "").strip()
+                if not task:
+                    return refused(call, "'task' is required: say what the helper should find out and report.")
+                if helpers_started >= settings.SUBAGENT_MAX_PER_TURN:
+                    return refused(call, f"Not run: this turn has started its {settings.SUBAGENT_MAX_PER_TURN} helpers. Do the rest yourself.")
+                helpers_started += 1
+                summary = "Helper: " + " ".join(task.split())[:120]
+                record: Dict[str, Any] = {
+                    "id": call_id, "name": subagents.TOOL_NAME, "status": "running", "at": calls_at, "round": round_number,
+                    "raw_arguments": safe_arguments(call.get("arguments")), "summary": summary, "requestId": call_id, "arguments": arguments,
+                }
+                turn.emit({"type": "tool.started", "tool": subagents.TOOL_NAME, "callName": subagents.TOOL_NAME, "requestId": call_id,
+                           "action": {"preview": summary, "arguments": arguments}})
+
+                def emit(update: Dict[str, Any]) -> None:
+                    turn.emit({"type": "subagent.step", "botMsgId": bot_msg_id, "requestId": call_id, **update})
+
+                try:
+                    async with gate:
+                        report = await subagents.run_helper(
+                            task, context=str(arguments.get("context") or ""), stream=llm_service.stream_chat_completion,
+                            model=selected_model, config=config_now, specs=child_specs, system_prompt=child_prompt,
+                            execute=execute, emit=emit, max_rounds=settings.SUBAGENT_MAX_ROUNDS, stall_limit=settings.LLM_STALLED_ROUNDS,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # one helper failing must not take the turn with it
+                    logger.warning("Helper in %s failed: %s", thread_id, exc)
+                    report = {"status": "failed", "answer": f"The helper failed: {exc}", "rounds": 0, "steps": [], "calls": 0, "usage": {}, "ran_ms": 0}
+                payload: Dict[str, Any] = {"status": report["status"], "report": report["answer"], "helper_tool_calls": report["calls"]}
+                if report.get("stopped_by"):
+                    payload["stopped_by"] = report["stopped_by"]
+                text = _tool_result_text(payload)
+                record.update({"steps": report["steps"], "ran_ms": report["ran_ms"], "helper_usage": report["usage"]})
+                if report["status"] == "failed":
+                    record.update({"status": "failed", "error": report["answer"]})
+                    turn.emit({"type": "tool.failed", "tool": subagents.TOOL_NAME, "callName": subagents.TOOL_NAME, "requestId": call_id,
+                               "error": report["answer"], "ranMs": report["ran_ms"]})
+                else:
+                    record.update({"status": "completed", "result": trim_result_text(text)})
+                    turn.emit({"type": "tool.completed", "tool": subagents.TOOL_NAME, "callName": subagents.TOOL_NAME, "requestId": call_id,
+                               "result": payload, "ranMs": report["ran_ms"]})
+                return {"record": record, "message": {"role": "tool", "tool_call_id": call_id, "content": text}}
+
+            # The same call twice in a round runs once (the loop below skips the repeat).
+            unique: Dict[tuple, Dict[str, Any]] = {}
+            for call in calls:
+                unique.setdefault((call["name"], json.dumps(parse_arguments_quietly(call.get("arguments")), sort_keys=True)), call)
+            done = await asyncio.gather(*(one(call) for call in unique.values()))
+            return {call["id"]: result for call, result in zip(unique.values(), done)}
 
         async def compact_if_needed(prompt_tokens: Optional[int]) -> bool:
             """Fold the stored history when a reported prompt size has outgrown
@@ -1591,6 +1713,10 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                     withdraw_tools("rounds", rounds)
                     continue
 
+                # Helpers first, all of this round's at once: they only read, so the order of the
+                # other calls does not matter to them. Their results go in below in call order.
+                helper_calls = [call for call in pending_calls if call["name"] == subagents.TOOL_NAME]
+                helper_results = await run_helpers(helper_calls, calls_at, rounds) if helper_calls else {}
                 image_messages: List[Dict[str, Any]] = []
                 replies_start = len(messages)
                 # The same call twice in one round (a model hedging) runs once.
@@ -1609,6 +1735,10 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                         messages.append({"role": "tool", "tool_call_id": call_id, "content": _tool_result_text({"status": "skipped", "error": note})})
                         continue
                     ran_this_round[same_key] = call_id
+                    if call_name == subagents.TOOL_NAME and call_id in helper_results:
+                        tool_records.append(helper_results[call_id]["record"])
+                        messages.append(helper_results[call_id]["message"])
+                        continue
                     record: Dict[str, Any] = {
                         "id": call_id,
                         "name": call_name,

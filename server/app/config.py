@@ -59,6 +59,15 @@ class Settings:
     # Consecutive tool rounds whose every call repeats an earlier call of the
     # turn with the same result before the model is asked to answer. 0 disables.
     LLM_STALLED_ROUNDS: int = int(os.getenv("LLM_STALLED_ROUNDS", "3"))
+    # Helpers (subagent_run, services/subagents): read-only workers a bot starts
+    # inside a turn, each with a fresh context. A bot can switch them off in its
+    # tool settings. Helpers running at once for one turn, helpers per turn, and
+    # tool rounds per helper. Their requests queue with everyone else's under
+    # LLM_MAX_CONCURRENT_REQUESTS.
+    SUBAGENTS_ENABLED: bool = os.getenv("SUBAGENTS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    SUBAGENT_MAX_PARALLEL: int = max(1, int(os.getenv("SUBAGENT_MAX_PARALLEL", "4")))
+    SUBAGENT_MAX_PER_TURN: int = max(1, int(os.getenv("SUBAGENT_MAX_PER_TURN", "12")))
+    SUBAGENT_MAX_ROUNDS: int = max(1, int(os.getenv("SUBAGENT_MAX_ROUNDS", "30")))
     # Size of a bot's notes (memory_write / memory_edit and the bot editor).
     # The notes are rendered in full after every compaction and after every
     # full rewrite, so this bounds a one-time context cost, not a per-turn one.

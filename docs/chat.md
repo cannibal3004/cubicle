@@ -41,6 +41,35 @@ The footer of a reply shows its token count and time. Switch on **Show generatio
 replies** (App Settings → Account → Display) to add how fast the model went: tokens per second, and
 the time to the first token (mostly the model reading the prompt). Hover it for the detail.
 
+## Helpers
+
+For a big piece of reading or searching (a long file, a codebase, a decompiled binary, several
+documents to compare), a bot can start a **helper** with `subagent_run`. A helper begins with a fresh
+context holding only the task the bot wrote for it, works through it with the bot's read tools, and
+hands back a short report with its evidence. The bot gets the report, not everything the helper read,
+so its own context stays small. That matters on a long job: a model with a few hundred thousand
+tokens of context loses track (repeats calls, says it will do something and doesn't), and helpers keep
+it well short of that. Several helpers started in one step run at the same time.
+
+Helpers only look:
+
+- **Tools**: reading and listing files, pictures, the web, the bot's notes, the read-only tools of its
+  MCP servers and apps, and any read you have trusted for the bot. No writing or editing, no package
+  installs, no questions to you, no helpers of their own.
+- **Terminal**: a command runs only when every program in it is a known reader (`grep`, `find`, `cat`,
+  `sed -n`, `strings`, `xxd`, `readelf`, `git log` and the like) and nothing is written with `>`.
+  `python`, `node` and other interpreters never run in a helper. Such commands run without a card
+  (they read nothing that `read_file` could not) and without waiting for the computer, so helpers do
+  not queue behind each other.
+
+In the reply, a helper is one `subagent_run` step that counts the helper's own calls as it goes;
+click it for the task, the report and the list of what the helper looked at. A helper can be wrong,
+and bots are told to check what they act on.
+
+Helpers are on for every bot; switch the **Helpers** group off in the bot's [tool settings](bots.md#tools)
+to stop one using them. How many run at once and per reply are set by the administrator
+([configuration](admin/configuration.md)).
+
 ## Questions from the bot
 
 A bot can ask you something and wait for the answer: a card with the choices, and a box for an answer of

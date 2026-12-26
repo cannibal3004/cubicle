@@ -182,7 +182,7 @@ class ChatStreamRouteTests(unittest.TestCase):
         self.assertEqual(recorder["model"], bot["model"])
         self.assertIn(bot["system_prompt"], recorder["system_prompt"])
         self.assertIn("## Tools", recorder["system_prompt"])
-        self.assertEqual([t["function"]["name"] for t in recorder["tools"]], ["shared_folder_list", "shared_folder_read", "shared_folder_write", "shared_folder_delete", "share_file", "memory_read", "memory_write", "memory_edit", "skill_read", "skill_save", "skill_publish", "work_notes_read", "work_notes_write", "work_notes_edit", "project_log", "project_log_read", "projects_list", "project_create", "project_join", "todo_list", "todo_add", "todo_update", "todo_clear", "schedule_list", "schedule_create", "schedule_update", "schedule_delete", "ask_user", "web_fetch", "cubicle_help", "bots_list", "bots_status", "bots_create", "bots_send", "bots_reply", "mcp_list_servers", "mcp_add_server", "mcp_test_server", "mcp_remove_server"])
+        self.assertEqual([t["function"]["name"] for t in recorder["tools"]], ["shared_folder_list", "shared_folder_read", "shared_folder_write", "shared_folder_delete", "share_file", "memory_read", "memory_write", "memory_edit", "skill_read", "skill_save", "skill_publish", "work_notes_read", "work_notes_write", "work_notes_edit", "project_log", "project_log_read", "projects_list", "project_create", "project_join", "todo_list", "todo_add", "todo_update", "todo_clear", "schedule_list", "schedule_create", "schedule_update", "schedule_delete", "ask_user", "web_fetch", "cubicle_help", "subagent_run", "bots_list", "bots_status", "bots_create", "bots_send", "bots_reply", "mcp_list_servers", "mcp_add_server", "mcp_test_server", "mcp_remove_server"])
         self.assertEqual(recorder["messages"][-1], {"role": "user", "content": "hi", "image_url": None})
 
         saved = self.storage.get_messages(bot["id"])
@@ -706,6 +706,65 @@ class ChatStreamRouteTests(unittest.TestCase):
         # The chat had already shown the block: it is told to show the stored text instead.
         replaced = [e for e in events if e["type"] == "content.replace"]
         self.assertEqual([e["text"] for e in replaced], [expected])
+
+    def test_helpers_run_side_by_side_and_report_back(self):
+        bots = self.storage.get_bots()
+        bots[0] = {**bots[0], "trusted_tools": ["shared_folder_list"]}  # a read the user trusts: helpers may use it
+        self.storage.save_bots(bots)
+        bot = bots[0]
+        self.storage.add_message({"id": "m1", "thread_id": bot["id"], "bot_id": bot["id"], "sender": "user", "text": "look around"})
+        gateway, _ = self._gateway("allow")
+        parent_rounds, helper_requests = [], []
+        in_flight = {"now": 0, "most": 0}
+        both_started = asyncio.Event()
+
+        async def stream(model, messages, system_prompt="", config=None, tools=None, one_shot=False):
+            if not system_prompt.startswith("You are a read-only helper"):
+                parent_rounds.append({"messages": [dict(m) for m in messages], "tools": tools})
+                if len(parent_rounds) == 1:
+                    yield {"type": "tool_calls", "calls": [
+                        {"id": "h1", "name": "subagent_run", "arguments": json.dumps({"task": "List the shared folder."})},
+                        {"id": "h2", "name": "subagent_run", "arguments": json.dumps({"task": "Check it once more.", "context": "hello.txt is there"})},
+                    ]}
+                else:
+                    yield {"type": "content.delta", "delta": "Both helpers found hello.txt."}
+                yield {"type": "turn.completed", "ok": True}
+                return
+            helper_requests.append({"messages": [dict(m) for m in messages], "tools": [t["function"]["name"] for t in tools or []]})
+            if len(messages) == 1:
+                # Each helper's first request waits until the other has started: they run side by side.
+                in_flight["now"] += 1
+                in_flight["most"] = max(in_flight["most"], in_flight["now"])
+                if in_flight["now"] >= 2:
+                    both_started.set()
+                await asyncio.wait_for(both_started.wait(), 5)
+                in_flight["now"] -= 1
+                yield {"type": "tool_calls", "calls": [{"id": f"x{len(helper_requests)}", "name": "shared_folder_list", "arguments": "{}"}]}
+            else:
+                yield {"type": "content.delta", "delta": "The folder holds hello.txt."}
+            yield {"type": "turn.completed", "ok": True}
+
+        _, events = self._run_turn(bot["id"], stream=stream, gateway=gateway)
+
+        self.assertEqual(in_flight["most"], 2)
+        self.assertEqual(len(helper_requests), 4)
+        self.assertIn("shared_folder_list", helper_requests[0]["tools"])
+        self.assertNotIn("subagent_run", helper_requests[0]["tools"])
+        self.assertNotIn("shared_folder_write", helper_requests[0]["tools"])
+        # The bot gets each helper's report as the call's result, in call order.
+        replies = [m for m in parent_rounds[1]["messages"] if m.get("role") == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in replies], ["h1", "h2"])
+        self.assertTrue(all("The folder holds hello.txt." in m["content"] for m in replies))
+        # The helpers' own calls show as steps inside their subagent_run step, not as the bot's calls.
+        steps = [e for e in events if e["type"] == "subagent.step"]
+        self.assertEqual(sorted(e["requestId"] for e in steps), ["h1", "h2"])
+        self.assertEqual({e["step"]["name"] for e in steps}, {"shared_folder_list"})
+        self.assertFalse([e for e in events if e["type"] == "tool.started" and e.get("callName") == "shared_folder_list"])
+        saved = self.storage.get_messages(bot["id"])[-1]
+        records = saved["raw_payload"]["tool_calls"]
+        self.assertEqual([(r["name"], r["status"]) for r in records], [("subagent_run", "completed"), ("subagent_run", "completed")])
+        self.assertEqual(records[0]["steps"][0]["name"], "shared_folder_list")
+        self.assertEqual(saved["text"], "Both helpers found hello.txt.")
 
     def test_muapi_provider_gets_no_tools(self):
         bot = self.storage.get_bots()[0]

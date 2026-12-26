@@ -49,6 +49,10 @@ variable once it is saved there.
 | `CONTEXT_TOOL_RESULTS_MESSAGE_CHARS` | `24000` | Tool result text kept per reply; the oldest go first |
 | `LLM_MAX_TOOL_ROUNDS` | `100` | Safety net on model calls in one reply |
 | `LLM_STALLED_ROUNDS` | `3` | Rounds that only repeat earlier calls with the same results before the bot is made to answer |
+| `SUBAGENTS_ENABLED` | `true` | Offer bots read-only helpers (`subagent_run`, see [Helpers](../chat.md#helpers)); a bot can still switch them off |
+| `SUBAGENT_MAX_PARALLEL` | `4` | Helpers of one reply running at the same time; their requests also count against `LLM_MAX_CONCURRENT_REQUESTS` |
+| `SUBAGENT_MAX_PER_TURN` | `12` | Helpers one reply may start |
+| `SUBAGENT_MAX_ROUNDS` | `30` | Tool rounds a helper gets before it must report |
 | `BOT_MEMORY_MAX_CHARS` | `16000` | Size of a bot's notes |
 | `BOT_WORK_NOTES_MAX_CHARS` | `8000` | Size of a conversation's or project's work notes |
 | `BOT_TODO_MAX_ITEMS` | `50` | Items a to-do list may hold |

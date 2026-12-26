@@ -27,6 +27,7 @@ GROUP_LABELS = {
     "mcp": "MCP servers",
     "questions": "Questions to you",
     "help": "Cubicle help",
+    "subagents": "Helpers (read-only sub-agents)",
     "orchestration": "Other bots (orchestrator)",
     "web": "Web search",
 }
@@ -56,6 +57,7 @@ async def tool_catalog():
         connector_management=bool(composio_service.get_api_key()),
         orchestrator=True,
         web="exa",  # every web tool, whichever provider is set up
+        subagents=bool(settings.SUBAGENTS_ENABLED),
     )
 
     groups: List[Dict[str, Any]] = []

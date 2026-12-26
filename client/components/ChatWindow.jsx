@@ -368,6 +368,22 @@ export default function ChatWindow({ bot, threadId: threadIdProp, conversation, 
           return;
         }
         flushDeltas();
+        if (event.type === 'subagent.step' && event.step) {
+          // A helper made a call: it shows inside the helper's step.
+          updateMessages((prev) =>
+            prev.map((msg) => {
+              if (msg.id !== event.botMsgId) return msg;
+              const calls = (msg.toolCalls || []).map((call) => {
+                if (call.id !== event.requestId) return call;
+                const steps = [...(call.steps || [])];
+                steps[Number.isInteger(event.index) && event.index >= 0 ? event.index : steps.length] = event.step;
+                return { ...call, steps };
+              });
+              return { ...msg, toolCalls: calls };
+            })
+          );
+          return;
+        }
         if (event.type === 'content.replace') {
           // The server took tool-call text out of the reply: show what it stored.
           updateMessages((prev) => prev.map((msg) => (msg.id === event.botMsgId ? { ...msg, text: event.text || '' } : msg)));
@@ -492,6 +508,8 @@ export default function ChatWindow({ bot, threadId: threadIdProp, conversation, 
                 ran_ms: event.ranMs ?? existing?.ran_ms ?? null,
                 // Where in the reply the call came: the text streamed so far.
                 at: existing ? existing.at : (msg.text || '').length,
+                // A helper's (subagent_run) own calls, as they come in.
+                steps: existing?.steps || [],
               };
               return {
                 ...msg,
