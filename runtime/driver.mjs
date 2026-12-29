@@ -409,6 +409,15 @@ const OUTPUT_DIR_MAX_BYTES = 200 * 1024 * 1024;
 // open for as long as it runs; the command itself is finished.
 const OUTPUT_GRACE_MS = 1500;
 
+// The command reaches the shell in an environment variable, never in its
+// arguments: a shell's command line (/proc/<pid>/cmdline, what `pgrep -f`,
+// `pkill -f` and `ps` read) then never contains the command's text, so
+// `pkill -f easyeda-pro` no longer matches, and kills, the shell running it,
+// or the subshells it forks. The variable is unset before the command runs,
+// so the programs it starts do not inherit it.
+const COMMAND_VARIABLE = 'CUBICLE_COMMAND';
+const SHELL_SCRIPT = `__cubicle_command=$${COMMAND_VARIABLE}; unset ${COMMAND_VARIABLE}; eval "$__cubicle_command"`;
+
 function signalNumber(signal) {
   return (signal && osConstants.signals[signal]) || 15;
 }
@@ -468,14 +477,19 @@ async function pruneOutputs() {
 
 // Run one shell command and report what happened, telling apart: it
 // finished; it hit the time limit (we stopped it); something else killed the
-// shell (often `pkill -f` matching this very command); it finished but left
-// a background process attached to its output; its output passed 50 MB.
+// shell (a kill or pkill aimed at a shell); it finished but left a
+// background process attached to its output; its output passed 50 MB.
 function runShell(command, limit, env) {
   return new Promise((resolve, reject) => {
     let child;
     try {
       // Its own process group, so a timeout stops everything it started.
-      child = spawn('/bin/sh', ['-lc', command], { cwd: workspace, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      child = spawn('/bin/sh', ['-lc', SHELL_SCRIPT], {
+        cwd: workspace,
+        env: { ...env, [COMMAND_VARIABLE]: command },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      });
     } catch (error) {
       reject(error);
       return;
@@ -596,7 +610,7 @@ function runShell(command, limit, env) {
         deliver({
           exit_code: 128 + signalNumber(signal),
           stdout,
-          stderr: `${stderr}\n[the shell was killed by ${signal} before it finished; this was not a timeout. Something in the command killed it: \`pkill -f\` and \`killall\` also match this command itself when their pattern appears in it. Kill by PID (pgrep, then kill), or use a pattern that does not occur in the command.]`.trim(),
+          stderr: `${stderr}\n[the shell was killed by ${signal} before it finished; this was not a timeout. Something in the command killed it, such as a kill, pkill or killall that reached this shell (\`pkill sh\`, \`pkill -f bash\`, or killing its process group). Kill the processes you mean by PID (pgrep -f PATTERN, then kill PID).]`.trim(),
           killed_by: signal,
         });
         return;
@@ -632,10 +646,12 @@ async function startBackground(command, env) {
   const id = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const log = path.join(JOBS_DIR, `${id}.log`);
   const exitFile = path.join(JOBS_DIR, `${id}.exit`);
-  const wrapper = '/bin/sh -lc "$CUBICLE_JOB_COMMAND" > "$CUBICLE_JOB_LOG" 2>&1; echo $? > "$CUBICLE_JOB_EXIT"';
+  // The job's shell gets the command the same way as runShell's, so it is
+  // not in any command line either (`pkill -f` cannot match the job's shell).
+  const wrapper = `/bin/sh -lc '${SHELL_SCRIPT}' > "$CUBICLE_JOB_LOG" 2>&1; echo $? > "$CUBICLE_JOB_EXIT"`;
   const child = spawn('/bin/sh', ['-c', wrapper], {
     cwd: workspace,
-    env: { ...env, CUBICLE_JOB_COMMAND: command, CUBICLE_JOB_LOG: log, CUBICLE_JOB_EXIT: exitFile },
+    env: { ...env, [COMMAND_VARIABLE]: command, CUBICLE_JOB_LOG: log, CUBICLE_JOB_EXIT: exitFile },
     stdio: 'ignore',
     detached: true,
   });
