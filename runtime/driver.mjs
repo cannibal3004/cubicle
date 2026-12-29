@@ -696,6 +696,9 @@ async function captureDesktop() {
   return data.toString('base64');
 }
 
+// How long a click holds the button down (see sendInput).
+const CLICK_HOLD_SECONDS = '0.1';
+
 async function xdotool(args) {
   await execFileAsync('xdotool', args, { env: desktopEnv, timeout: 15000 });
 }
@@ -752,7 +755,12 @@ async function sendInput(event) {
     const y = coordinate(event.y, height, 'y');
     const button = { left: '1', middle: '2', right: '3' }[event.button || 'left'];
     if (!button) throw new Error('Click button must be left, middle, or right.');
-    await xdotool(['mousemove', '--sync', String(x), String(y), 'click', button]);
+    // Press, hold, release, like a person. xdotool's `click` releases in the
+    // same instant: on an app that draws its own title bar (Electron apps
+    // such as EasyEDA, VS Code) a press there asks the window manager to
+    // start a move, the release arrives before the move begins, and the
+    // window then follows the pointer, swallowing clicks, until a later click.
+    await xdotool(['mousemove', '--sync', String(x), String(y), 'mousedown', button, 'sleep', CLICK_HOLD_SECONDS, 'mouseup', button]);
     return { x, y, button: event.button || 'left' };
   }
   if (type === 'keypress') {
