@@ -99,6 +99,10 @@ class Settings:
     # Share of the window at which a turn stops calling tools when compaction
     # could not make room (nothing older to fold, or the summary failed).
     CONTEXT_STOP_AT: float = float(os.getenv("CONTEXT_STOP_AT", "0.9"))
+    # A single turn whose own tool rounds outgrow the window (compaction keeps the
+    # current turn whole): its older results are cut to this many characters each,
+    # and the turn goes on. The newest rounds stay whole.
+    CONTEXT_TRIM_RESULT_CHARS: int = int(os.getenv("CONTEXT_TRIM_RESULT_CHARS", "600"))
     CONTEXT_TOOL_RESULT_CHARS: int = int(os.getenv("CONTEXT_TOOL_RESULT_CHARS", "4000"))
     CONTEXT_TOOL_RESULTS_MESSAGE_CHARS: int = int(os.getenv("CONTEXT_TOOL_RESULTS_MESSAGE_CHARS", "24000"))
     COMPOSIO_API_KEY: str = os.getenv("COMPOSIO_API_KEY", "")

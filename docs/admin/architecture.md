@@ -35,6 +35,11 @@ buffering for the API so replies stream. The API holds all the state; the client
 When a conversation outgrows `CONTEXT_COMPACT_AT` of the window, it is compacted before a turn or
 between its rounds: the model summarizes the older part, the summary is stored as a marker, and the
 context starts there. Notes, work notes and the to-do list ride along in the summary.
+Compaction always keeps the current turn whole. When that turn's own rounds fill the window, its older
+tool results and long call arguments are cut to `CONTEXT_TRIM_RESULT_CHARS` and the turn goes on (the
+newest `CONTEXT_KEEP_RECENT_TOKENS`, at most a fifth of the window, stay whole). This happens only when
+it frees at least a tenth of the window. If it can't, tools are withdrawn at `CONTEXT_STOP_AT` and
+the bot answers.
 
 ## The tools a bot is offered
 

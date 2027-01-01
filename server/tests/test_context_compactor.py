@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -220,3 +221,49 @@ class CompactThreadTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanTurnTrimTests(unittest.TestCase):
+    """A turn whose own tool rounds fill the window: its older rounds are cut down."""
+
+    def _turn(self):
+        big = "x" * 20_000
+        return [
+            {"role": "system", "content": "history before the turn " * 1000},
+            {"role": "user", "content": "dig"},
+            {"role": "assistant", "content": "Reading.", "tool_calls": [
+                {"id": "a", "name": "write_file", "arguments": json.dumps({"path": "r.md", "content": big})}]},
+            {"role": "tool", "tool_call_id": "a", "content": big},
+            {"role": "user", "content": [{"type": "text", "text": "screen"}, {"type": "image_url", "image_url": {"url": "data:,"}}]},
+            {"role": "assistant", "content": "More.", "tool_calls": [{"id": "b", "name": "read_file", "arguments": "{\"path\": \"n\"}"}]},
+            {"role": "tool", "tool_call_id": "b", "content": "y" * 8_000},
+        ]
+
+    def test_older_rounds_are_cut_and_the_newest_kept_whole(self):
+        messages = self._turn()
+        replacements, saved = context_compactor.plan_turn_trim(messages, 1, keep_tokens=2_500, result_chars=600)
+        # The history before the turn, the user's message and the newest round are untouched.
+        self.assertEqual(sorted(replacements), [2, 3, 4])
+        self.assertTrue(replacements[3]["content"].startswith("x" * 600))
+        self.assertIn("Run the call again", replacements[3]["content"])
+        self.assertLess(len(replacements[3]["content"]), 800)
+        arguments = json.loads(replacements[2]["tool_calls"][0]["arguments"])
+        self.assertEqual(arguments["path"], "r.md")
+        self.assertIn("cut to make room", arguments["content"])
+        self.assertEqual(replacements[2]["content"], "Reading.")
+        self.assertEqual(replacements[4]["content"], context_compactor.DROPPED_IMAGE_NOTE)
+        self.assertGreater(saved, 9_000)
+        # Nothing was changed in place: the caller applies the plan.
+        self.assertEqual(len(messages[3]["content"]), 20_000)
+
+    def test_a_second_pass_finds_nothing_more_to_cut(self):
+        messages = self._turn()
+        replacements, _ = context_compactor.plan_turn_trim(messages, 1, keep_tokens=2_500, result_chars=600)
+        for index, message in replacements.items():
+            messages[index] = message
+        again, saved = context_compactor.plan_turn_trim(messages, 1, keep_tokens=2_500, result_chars=600)
+        self.assertEqual((again, saved), ({}, 0))
+
+    def test_a_turn_inside_the_budget_is_left_alone(self):
+        replacements, saved = context_compactor.plan_turn_trim(self._turn(), 1, keep_tokens=100_000, result_chars=600)
+        self.assertEqual((replacements, saved), ({}, 0))

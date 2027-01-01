@@ -17,6 +17,7 @@ prompt, same history), so the prefill is served from the cache and the call
 costs roughly the instruction plus the summary.
 """
 
+import json
 import logging
 import uuid
 from datetime import datetime
@@ -141,6 +142,85 @@ def _past(prompt_tokens: Optional[int], context_window: Optional[int], share: fl
     if not context_window or share <= 0 or not prompt_tokens:
         return False
     return prompt_tokens >= share * context_window
+
+
+# What one screenshot costs a vision model, near enough, when counting what dropping it saves.
+IMAGE_TOKENS = 800
+TRIMMED_RESULT_NOTE = (
+    "\n...[{cut} characters of this older result were cut to make room in the context window. "
+    "Run the call again if you need them.]"
+)
+TRIMMED_ARGUMENT_NOTE = "...[{cut} characters cut to make room in the context window]"
+DROPPED_IMAGE_NOTE = "[An older image was dropped to make room in the context window.]"
+
+
+def _message_chars(message: Dict[str, Any]) -> int:
+    content = message.get("content")
+    chars = len(content) if isinstance(content, str) else IMAGE_TOKENS * CHARS_PER_TOKEN if content else 0
+    for call in message.get("tool_calls") or []:
+        chars += len(call.get("arguments") or "")
+    return chars
+
+
+def _trimmed_arguments(arguments: str, keep: int) -> Optional[str]:
+    """The call's arguments with each long string value cut to its start, or None when nothing is long."""
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    changed = False
+    for key, value in parsed.items():
+        if isinstance(value, str) and len(value) > keep + len(TRIMMED_ARGUMENT_NOTE) + 10:
+            parsed[key] = value[:keep] + TRIMMED_ARGUMENT_NOTE.format(cut=len(value) - keep)
+            changed = True
+    return json.dumps(parsed, ensure_ascii=False) if changed else None
+
+
+def plan_turn_trim(
+    messages: List[Dict[str, Any]], start: int, *, keep_tokens: int, result_chars: int
+) -> Tuple[Dict[int, Dict[str, Any]], int]:
+    """How to make room inside one turn whose own tool rounds fill the window.
+
+    Compaction folds whole earlier turns and always keeps the current one, so a
+    single turn of many tool rounds can fill the window by itself. This cuts
+    that turn's older rounds down instead: tool results to their start, long
+    string arguments (a file written, a script) to theirs, images dropped. The
+    newest `keep_tokens` of the turn, from `start` on, stay word for word, as
+    does the model's own text. Returns (index -> replacement message, tokens
+    saved); the caller applies it only when it saves enough.
+    """
+    kept, cut = 0, start
+    for index in range(len(messages) - 1, start - 1, -1):
+        kept += -(-_message_chars(messages[index]) // CHARS_PER_TOKEN)
+        if kept > keep_tokens:
+            cut = index + 1
+            break
+    replacements: Dict[int, Dict[str, Any]] = {}
+    saved_chars = 0
+    for index in range(start, cut):
+        message = messages[index]
+        content = message.get("content")
+        if message.get("role") == "tool" and isinstance(content, str):
+            note = TRIMMED_RESULT_NOTE.format(cut=len(content) - result_chars)
+            if len(content) > result_chars + len(note):
+                replacements[index] = {**message, "content": content[:result_chars] + note}
+                saved_chars += len(content) - result_chars - len(note)
+        elif message.get("role") == "user" and isinstance(content, list) and any(p.get("type") == "image_url" for p in content if isinstance(p, dict)):
+            replacements[index] = {**message, "content": DROPPED_IMAGE_NOTE}
+            saved_chars += IMAGE_TOKENS * CHARS_PER_TOKEN
+        elif message.get("role") == "assistant" and message.get("tool_calls"):
+            calls, changed = [], False
+            for call in message["tool_calls"]:
+                shorter = _trimmed_arguments(call.get("arguments") or "", result_chars)
+                if shorter is not None:
+                    saved_chars += len(call.get("arguments") or "") - len(shorter)
+                    call, changed = {**call, "arguments": shorter}, True
+                calls.append(call)
+            if changed:
+                replacements[index] = {**message, "tool_calls": calls}
+    return replacements, saved_chars // CHARS_PER_TOKEN
 
 
 def should_compact(history: List[Dict[str, Any]], context_window: Optional[int]) -> bool:

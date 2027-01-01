@@ -396,6 +396,51 @@ class ChatStreamRouteTests(unittest.TestCase):
         self.assertNotIn("turn.limit", [e["type"] for e in events])
         self.assertEqual("".join(e.get("delta", "") for e in events if e["type"] == "content.delta").strip(), "Done.")
 
+    def test_a_turn_that_fills_the_window_by_itself_trims_its_older_rounds_and_goes_on(self):
+        bot = self.storage.get_bots()[0]
+        # Only this turn's own user message: compaction has nothing older to fold.
+        self.storage.add_message(
+            {"id": "m1", "thread_id": bot["id"], "bot_id": bot["id"], "sender": "user", "text": "write it up"}
+        )
+        gateway, _ = self._gateway("allow")
+        recorder = {}
+        report = "r" * 40_000
+        stream = _scripted_stream(
+            recorder,
+            [
+                [{"type": "tool_calls", "calls": [{"id": "c1", "name": "shared_folder_write",
+                                                   "arguments": json.dumps({"path": "report.md", "content": report})}]},
+                 {"type": "usage", "prompt_tokens": 5_000, "completion_tokens": 20},
+                 {"type": "turn.completed", "ok": True}],
+                # Past the 90% stop line of the 32k window.
+                [{"type": "tool_calls", "calls": [{"id": "c2", "name": "shared_folder_list", "arguments": "{}"}]},
+                 {"type": "usage", "prompt_tokens": 29_500, "completion_tokens": 20},
+                 {"type": "turn.completed", "ok": True}],
+                [{"type": "content.delta", "delta": "Done."},
+                 {"type": "usage", "prompt_tokens": 20_000, "completion_tokens": 5},
+                 {"type": "turn.completed", "ok": True}],
+            ],
+        )
+        _, events = self._run_turn(bot["id"], stream=stream, gateway=gateway)
+        kinds = [e["type"] for e in events]
+        self.assertIn("context.trimmed", kinds)
+        self.assertNotIn("turn.limit", kinds)
+        self.assertEqual(len(recorder["rounds"]), 3)
+        third = recorder["rounds"][2]
+        self.assertIsNotNone(third["tools"])  # still free to call tools
+        written = next(m for m in third["messages"] if m.get("tool_calls") and m["tool_calls"][0]["id"] == "c1")
+        arguments = json.loads(written["tool_calls"][0]["arguments"])
+        self.assertEqual(arguments["path"], "report.md")
+        self.assertLess(len(arguments["content"]), 1_000)
+        self.assertIn("cut to make room", arguments["content"])
+        # The newest round is whole; the first round went to the model whole too.
+        self.assertEqual(third["messages"][-1]["tool_call_id"], "c2")
+        first_written = recorder["rounds"][1]["messages"]
+        self.assertTrue(any(m.get("tool_calls") and report in m["tool_calls"][0]["arguments"] for m in first_written))
+        stored = self.storage.get_messages(bot["id"])[-1]
+        self.assertEqual(stored["text"], "Done.")
+        self.assertEqual(stored["raw_payload"]["usage"]["context_trims"], 1)
+
     def test_a_full_context_that_cannot_be_compacted_ends_the_tool_loop(self):
         bot = self.storage.get_bots()[0]
         # Only this turn's own user message: there is nothing older to fold.

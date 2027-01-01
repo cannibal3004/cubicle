@@ -44,7 +44,8 @@ variable once it is saved there.
 | --- | --- | --- |
 | `CONTEXT_COMPACT_AT` | `0.7` | Share of the context window at which a conversation is compacted; `0` turns it off (`/compact` still works) |
 | `CONTEXT_KEEP_RECENT_TOKENS` | `30000` | Recent conversation kept word for word when compacting |
-| `CONTEXT_STOP_AT` | `0.9` | When compaction cannot make room, tools are withdrawn at this share and the bot answers |
+| `CONTEXT_STOP_AT` | `0.9` | When neither compaction nor trimming can make room, tools are withdrawn at this share and the bot answers |
+| `CONTEXT_TRIM_RESULT_CHARS` | `600` | When one reply's own tool calls fill the window (compaction keeps the current reply whole), its older tool results and long call arguments are cut to this many characters and the reply goes on; the newest stay whole |
 | `CONTEXT_TOOL_RESULT_CHARS` | `4000` | How much of each tool result is kept with the reply |
 | `CONTEXT_TOOL_RESULTS_MESSAGE_CHARS` | `24000` | Tool result text kept per reply; the oldest go first |
 | `LLM_MAX_TOOL_ROUNDS` | `100` | Safety net on model calls in one reply |

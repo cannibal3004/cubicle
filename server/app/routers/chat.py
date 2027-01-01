@@ -29,7 +29,7 @@ from app.services.composio_service import composio_service
 from app.services.connector_tools import connector_tool_specs, shared_connector_specs
 from app.services import computer_turns, conversation_titles, conversations, image_view, projects, sharing, thinking  # projects: registers its actions
 from app.services.context_builder import build_history_messages, cap_message_results, latest_compaction, live_messages, safe_arguments, trim_result_text
-from app.services.context_compactor import at_hard_limit, compact_thread, last_prompt_tokens, over_budget
+from app.services.context_compactor import at_hard_limit, compact_thread, last_prompt_tokens, over_budget, plan_turn_trim
 from app.services import bot_memory as _bot_memory  # noqa: F401 - registers memory.read/write
 from app.services.bot_todo import get_todo
 from app.services.mcp_tools import mcp_tool_specs
@@ -68,6 +68,10 @@ router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 # Tool results are fed back to the model as text. Keep them bounded so one
 # large file does not blow the context window.
 MAX_TOOL_RESULT_CHARS = 20_000
+# Trimming a running turn's own older rounds (trim_own_rounds): the newest share of
+# the window kept whole, and the least it must save to be worth breaking the cache.
+_TRIM_KEEP_SHARE = 0.2
+_TRIM_MIN_SAVING = 0.1
 
 # Why a turn's tools were withdrawn, as told to the model with its last call,
 # and the note that ends the reply so the user can see why it stopped.
@@ -1241,6 +1245,8 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
         usage_first_token_ms: Optional[int] = None
         usage_first_prompt: Optional[int] = None
         usage_first_cached: Optional[int] = None
+        # Times this turn cut its own older tool results to stay inside the window.
+        context_trims = 0
 
         def usage_payload() -> Dict[str, Any]:
             return {
@@ -1252,6 +1258,7 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                 **({"generation_ms": usage_generation_ms, "timed_completion_tokens": usage_timed_completion} if usage_generation_ms else {}),
                 **({"first_token_ms": usage_first_token_ms, "first_prompt_tokens": usage_first_prompt} if usage_first_token_ms is not None else {}),
                 **({"first_cached_tokens": usage_first_cached} if usage_first_cached is not None else {}),
+                **({"context_trims": context_trims} if context_trims else {}),
             }
         tool_context = ""
         # Helpers (subagent_run) started this turn, against SUBAGENT_MAX_PER_TURN.
@@ -1479,6 +1486,30 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                 stop_reason = reason
                 turn.emit({"type": "turn.limit", "botMsgId": bot_msg_id, "reason": reason, "rounds": tool_rounds})
 
+            def trim_own_rounds() -> bool:
+                """This turn's own rounds fill the window and there is nothing older
+                to fold: cut its older tool results down (the newest stay whole) and
+                go on. True when that made enough room to be worth the cache it costs."""
+                nonlocal usage_prompt, context_trims
+                if not context_window or not over_budget(usage_prompt, context_window):
+                    return False
+                keep = min(settings.CONTEXT_KEEP_RECENT_TOKENS, int(context_window * _TRIM_KEEP_SHARE))
+                replacements, saved = plan_turn_trim(
+                    messages, prefix_len, keep_tokens=keep, result_chars=max(1, settings.CONTEXT_TRIM_RESULT_CHARS),
+                )
+                if saved < context_window * _TRIM_MIN_SAVING:
+                    return False
+                for index, message in replacements.items():
+                    messages[index] = message
+                # An estimate until the next round reports the real size. Code runs
+                # nearer three characters a token than four, so it errs high.
+                usage_prompt = max(0, usage_prompt - saved)
+                context_trims += 1
+                turn.emit({"type": "context.trimmed", "botMsgId": bot_msg_id,
+                           "messages": len(replacements), "savedTokens": saved})
+                logger.info("Trimmed %d older messages of the running turn in %s (~%d tokens)", len(replacements), thread_id, saved)
+                return True
+
             while True:
                 rounds += 1
                 if rounds > 1:
@@ -1489,6 +1520,8 @@ async def _build_turn_runner(thread_id: str, requested_model: Optional[str]):
                     if await compact_if_needed(usage_prompt):
                         messages = list(formatted_history) + messages[prefix_len:]
                         prefix_len = len(formatted_history)
+                    elif not final_answer_only and trim_own_rounds():
+                        pass
                     elif not final_answer_only:
                         if at_hard_limit(usage_prompt, context_window):
                             withdraw_tools("context", rounds - 1)

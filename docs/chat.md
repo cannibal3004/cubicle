@@ -112,6 +112,11 @@ the summary goes in the conversation as a marker you can open, and the conversat
 there. The bot's [notes, work notes and to-do list](notes-and-todos.md) survive a compaction whole.
 `/compact` does it on demand.
 
+Compaction keeps the reply in progress whole. If one reply's own tool calls fill the context by
+themselves, Cubicle cuts that reply's older tool results down to their first few lines instead, and
+the bot carries on. The newest results stay whole, and the bot can run a call again if it needs an
+older result in full.
+
 ## Conversations
 
 - **New conversation** under a bot starts one. The first reply names it.
