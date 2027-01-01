@@ -313,28 +313,27 @@ async def run_helper(
     answer = ""
     started = time.monotonic()
     rounds = 0
-    while True:
-        rounds += 1
-        final = rounds > max_rounds or (stall_limit and stalled >= stall_limit) or not tools
-        if final and tools:
-            status = "stopped"
-            stop_note = "its step limit" if rounds > max_rounds else "repeating calls that returned the same results"
-        prompt = system_prompt if not final or not tools else (
-            f"{system_prompt}\n\nYou have no more tool calls ({stop_note}). Reply now with your report from what you found, "
-            "and say what is still unverified."
-        )
-        text = ""
-        calls: List[Dict[str, Any]] = []
+    calls_made = 0
+    # What the helper wrote beside its calls ("0x10004820 builds the frame..."): the
+    # makings of a report, should it run out of steps before writing one.
+    notes: List[str] = []
+    last_reasoning = ""
+
+    async def ask(prompt: str, round_tools: Any) -> Dict[str, Any]:
+        """One model request: its text, calls, thinking, and whether it failed or looped."""
+        out: Dict[str, Any] = {"text": "", "calls": [], "reasoning": "", "error": "", "looped": False}
         guard = RepetitionGuard()
-        failed_error = ""
-        async for event in stream(model=model, messages=messages, system_prompt=prompt, config=config, tools=None if final else tools):
+        async for event in stream(model=model, messages=messages, system_prompt=prompt, config=config, tools=round_tools):
             kind = event.get("type")
             if kind == "content.delta":
-                text += event.get("delta") or ""
+                out["text"] += event.get("delta") or ""
                 if guard.feed(event.get("delta") or ""):
+                    out["looped"] = True
                     break
+            elif kind == "reasoning.delta":
+                out["reasoning"] += event.get("delta") or ""
             elif kind == "tool_calls":
-                calls = list(event.get("calls") or [])
+                out["calls"] = list(event.get("calls") or [])
             elif kind == "usage":
                 usage["requests"] += 1
                 usage["prompt_tokens"] += int(event.get("prompt_tokens") or 0)
@@ -342,25 +341,34 @@ async def run_helper(
                 if isinstance(event.get("cached_tokens"), int):
                     usage["cached_tokens"] += event["cached_tokens"]
             elif kind == "turn.completed" and not event.get("ok", True):
-                failed_error = str(event.get("error") or "the model request failed")
-        if failed_error:
-            status, answer = "failed", f"The helper's model request failed: {failed_error}"
+                out["error"] = str(event.get("error") or "the model request failed")
+        return out
+
+    while True:
+        rounds += 1
+        if tools and (rounds > max_rounds or (stall_limit and stalled >= stall_limit)):
+            status = "stopped"
+            stop_note = "its step limit" if rounds > max_rounds else "repeating calls that returned the same results"
             break
-        if guard.loop:
+        reply = await ask(system_prompt, tools)
+        text, calls = reply["text"], reply["calls"]
+        last_reasoning = reply["reasoning"] or last_reasoning
+        if reply["error"]:
+            status, answer = "failed", f"The helper's model request failed: {reply['error']}"
+            break
+        if reply["looped"]:
             # Looping: keep what came before the loop as its report.
             status, answer = "stopped", text[: max(0, len(text) - 2000)].strip() or "The helper fell into a loop and stopped."
             break
-        if not calls and not final and stray_calls.OPEN in text:
+        if not calls and tools and stray_calls.OPEN in text:
             found, _unreadable = stray_calls.parse_blocks(text, specs)
             if found:
                 calls, text = found, stray_calls.without_blocks(text)
-        if final or not calls:
-            if stray_calls.OPEN in text:
-                text = stray_calls.without_blocks(text)
-                if stray_calls.OPEN in text:
-                    text = text[: text.index(stray_calls.OPEN)].rstrip()
-            answer = text.strip()
+        if not tools or not calls:
+            answer = _without_call_blocks(text)
             break
+        if text.strip():
+            notes.append(text.strip())
         entries = [
             {"id": c.get("id") or f"h{rounds}_{i}", "name": c.get("name"), "arguments": c.get("arguments") or "{}"}
             for i, c in enumerate(calls)
@@ -378,17 +386,40 @@ async def run_helper(
                 step["error"] = str(outcome.get("text") or "")[:300]
             if len(steps) < MAX_STEPS_KEPT:
                 steps.append(step)
-            emit({"step": step, "index": len(steps) - 1, "rounds": rounds})
-            reply = str(outcome.get("text") or "")
+            emit({"step": step, "index": calls_made, "rounds": rounds})
+            calls_made += 1
+            result = str(outcome.get("text") or "")
             key = (name, json.dumps(_quiet_arguments(raw), sort_keys=True))
-            if seen.get(key) != reply:
+            if seen.get(key) != result:
                 progress = True
-            seen[key] = reply
-            messages.append({"role": "tool", "tool_call_id": call_id, "content": reply})
+            seen[key] = result
+            messages.append({"role": "tool", "tool_call_id": call_id, "content": result})
             if outcome.get("image"):
                 images.append(outcome["image"])
         messages.extend(images)
         stalled = 0 if progress else stalled + 1
+        left = max_rounds - rounds
+        if left == WRAP_UP_WARNING_STEPS and max_rounds > 2 * WRAP_UP_WARNING_STEPS:
+            messages.append({"role": "user", "content": WRAP_UP_WARNING.format(left=left)})
+
+    if status == "stopped" and stop_note:
+        # Out of steps (or repeating itself): ask for the report. The same system prompt
+        # and tools as every round, so the model server serves the prefix from its cache;
+        # the request not to call tools rides in a message. A model that calls a tool
+        # anyway, or says nothing, is asked once more with the tools taken away.
+        messages.append({"role": "user", "content": WRAP_UP_REQUEST.format(reason=stop_note)})
+        for round_tools in (tools, None):
+            reply = await ask(system_prompt, round_tools)
+            last_reasoning = reply["reasoning"] or last_reasoning
+            if reply["error"]:
+                break
+            if round_tools is not None and (reply["calls"] or stray_calls.OPEN in reply["text"]):
+                continue  # it reached for a tool: what it wrote beside the call is not a report
+            answer = _without_call_blocks(reply["text"] if not reply["looped"] else reply["text"][: max(0, len(reply["text"]) - 2000)])
+            if answer:
+                break
+        if not answer:
+            answer = _fallback_report(stop_note, notes, last_reasoning, steps, calls_made)
     if not answer:
         answer = "The helper finished without a report." if status == "completed" else "The helper stopped without a report."
     if len(answer) > MAX_ANSWER_CHARS:
@@ -398,11 +429,57 @@ async def run_helper(
         "answer": answer,
         "rounds": rounds,
         "steps": steps,
-        "calls": sum(1 for _ in steps),
+        "calls": calls_made,
         "stopped_by": stop_note or None,
         "usage": usage,
         "ran_ms": int((time.monotonic() - started) * 1000),
     }
+
+
+# Told this many steps before the limit, so the helper can plan its report.
+WRAP_UP_WARNING_STEPS = 2
+WRAP_UP_WARNING = "(You have {left} tool steps left. Gather only what your report still needs, then write it.)"
+WRAP_UP_REQUEST = (
+    "You have no more tool calls ({reason}). Do not call any tool. Reply now with your report from what you found, "
+    "and say what is still unverified."
+)
+# How much of the helper's own words a fallback report carries.
+FALLBACK_NOTES_CHARS = 6_000
+FALLBACK_THINKING_CHARS = 3_000
+FALLBACK_STEPS = 40
+
+
+def _without_call_blocks(text: str) -> str:
+    """A reply with any tool call the model wrote as text taken out (an unfinished one too)."""
+    if stray_calls.OPEN in text:
+        text = stray_calls.without_blocks(text)
+        if stray_calls.OPEN in text:
+            text = text[: text.index(stray_calls.OPEN)]
+    return text.strip()
+
+
+def _fallback_report(reason: str, notes: List[str], reasoning: str, steps: List[Dict[str, Any]], calls: int) -> str:
+    """What a helper that never wrote its report leaves the bot: its own notes, the end
+    of its last thinking, and what it looked at, so the bot need not start over."""
+    parts = [f"The helper stopped ({reason}) without writing a report, after {calls} tool calls. What it left:"]
+    written = "\n".join(f"- {note}" for note in notes)
+    if written:
+        if len(written) > FALLBACK_NOTES_CHARS:
+            written = "...\n" + written[-FALLBACK_NOTES_CHARS:]
+        parts.append(f"Its notes between steps:\n{written}")
+    thinking = _without_call_blocks(reasoning)
+    if thinking:
+        if len(thinking) > FALLBACK_THINKING_CHARS:
+            thinking = "..." + thinking[-FALLBACK_THINKING_CHARS:]
+        parts.append(f"The end of its last thinking (unverified):\n{thinking}")
+    if steps:
+        looked = "\n".join(
+            f"- {step['summary']}" + ("" if step.get("status") == "completed" else f" ({step.get('status')})")
+            for step in steps[-FALLBACK_STEPS:]
+        )
+        more = f" (the last {FALLBACK_STEPS})" if len(steps) > FALLBACK_STEPS else ""
+        parts.append(f"What it looked at{more}:\n{looked}")
+    return "\n\n".join(parts)
 
 
 def _quiet_arguments(raw: Any) -> Any:

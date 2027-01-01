@@ -149,8 +149,63 @@ class RunHelperTests(unittest.TestCase):
 
         self.assertEqual(report["status"], "stopped")
         self.assertEqual(report["answer"], "Two files: a and b.")
-        self.assertIsNone(seen[-1]["tools"])
-        self.assertIn("no more tool calls", seen[-1]["system_prompt"])
+        # The report request keeps the system prompt and tools (the model server's cache);
+        # the request not to call tools is the last message.
+        self.assertIsNotNone(seen[-1]["tools"])
+        self.assertEqual(seen[-1]["system_prompt"], "helper prompt")
+        self.assertIn("no more tool calls (repeating calls", seen[-1]["messages"][-1]["content"])
+
+    def _read_rounds(self, count, text=""):
+        return [
+            [*([{"type": "content.delta", "delta": text.format(i=i)}] if text else []),
+             _call(f"c{i}", "read_file", {"path": f"f{i}.txt"}), {"type": "turn.completed", "ok": True}]
+            for i in range(count)
+        ]
+
+    async def _read(self, name, arguments):
+        return {"status": "completed", "summary": f"Read {arguments['path']}", "text": json.dumps({"content": arguments["path"]})}
+
+    def test_a_helper_is_warned_before_its_step_limit(self):
+        answer = [{"type": "content.delta", "delta": "Report."}, {"type": "turn.completed", "ok": True}]
+        report, seen, _ = self._run(self._read_rounds(6) + [answer], self._read, max_rounds=6)
+        self.assertEqual(report["answer"], "Report.")
+        # After round 4 of 6 the next request carries the warning.
+        self.assertIn("You have 2 tool steps left", seen[4]["messages"][-1]["content"])
+        self.assertEqual(sum("tool steps left" in str(m.get("content")) for m in seen[-1]["messages"]), 1)
+
+    def test_a_helper_that_calls_a_tool_instead_of_reporting_is_asked_again_without_tools(self):
+        another = [{"type": "content.delta", "delta": "Let me check one more."}, _call("x", "read_file", {"path": "z"}),
+                   {"type": "turn.completed", "ok": True}]
+        answer = [{"type": "content.delta", "delta": "The frame ends 0x45 0x0d."}, {"type": "turn.completed", "ok": True}]
+        report, seen, steps = self._run(self._read_rounds(3) + [another, answer], self._read, max_rounds=3)
+        self.assertEqual((report["status"], report["answer"], report["stopped_by"]), ("stopped", "The frame ends 0x45 0x0d.", "its step limit"))
+        self.assertIsNotNone(seen[3]["tools"])
+        self.assertIsNone(seen[4]["tools"])
+        self.assertEqual(len(steps), 3)  # the call in the report request did not run
+
+    def test_a_helper_that_never_reports_leaves_its_notes_thinking_and_steps(self):
+        silent = [{"type": "reasoning.delta", "delta": "So the checksum is a XOR over bytes 2..n."},
+                  {"type": "content.delta", "delta": "<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"q\"}}\n</tool_call>"},
+                  {"type": "turn.completed", "ok": True}]
+        rounds = self._read_rounds(3, text="f{i}.txt holds part {i}.")
+        report, seen, _ = self._run(rounds + [silent, silent], self._read, max_rounds=3)
+        self.assertEqual(len(seen), 5)
+        answer = report["answer"]
+        self.assertIn("without writing a report, after 3 tool calls", answer)
+        self.assertIn("- f2.txt holds part 2.", answer)
+        self.assertIn("XOR over bytes 2..n", answer)
+        self.assertIn("- Read f1.txt", answer)
+        self.assertNotIn("tool_call", answer)
+
+    def test_calls_are_counted_past_the_steps_kept(self):
+        many = {"type": "tool_calls", "calls": [
+            {"id": f"c{i}", "name": "read_file", "arguments": json.dumps({"path": f"f{i}"})} for i in range(subagents.MAX_STEPS_KEPT + 5)
+        ]}
+        answer = [{"type": "content.delta", "delta": "Done."}, {"type": "turn.completed", "ok": True}]
+        report, _, steps = self._run([[many, {"type": "turn.completed", "ok": True}], answer], self._read)
+        self.assertEqual(report["calls"], subagents.MAX_STEPS_KEPT + 5)
+        self.assertEqual(len(report["steps"]), subagents.MAX_STEPS_KEPT)
+        self.assertEqual([s["index"] for s in steps][-2:], [subagents.MAX_STEPS_KEPT + 3, subagents.MAX_STEPS_KEPT + 4])
 
     def test_a_round_cap_ends_with_a_report(self):
         async def execute(name, arguments):

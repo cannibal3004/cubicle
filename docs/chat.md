@@ -66,6 +66,10 @@ In the reply, a helper is one `subagent_run` step that counts the helper's own c
 click it for the task, the report and the list of what the helper looked at. A helper can be wrong,
 and bots are told to check what they act on.
 
+A helper has a fixed number of steps. It is told two steps before the end, and when the steps run out
+it is asked for its report. If it still writes none, the bot gets what the helper left instead: its
+notes between steps, the end of its last thinking, and what it looked at.
+
 Helpers are on for every bot; switch the **Helpers** group off in the bot's [tool settings](bots.md#tools)
 to stop one using them. How many run at once and per reply are set by the administrator
 ([configuration](admin/configuration.md)).
